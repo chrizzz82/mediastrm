@@ -1015,6 +1015,7 @@ def query_archive_org(search_term: str, size: int = 20) -> List[dict]:
                 continue
             thumb_url = f"https://archive.org/services/img/{ident}"
             detail_url = f"https://archive.org/details/{ident}"
+            direct_mp4 = f"https://archive.org/download/{ident}/{ident}.mp4"
             results.append({
                 "title": d.get("title") or ident,
                 "topic": "Internet Archive",
@@ -1024,7 +1025,7 @@ def query_archive_org(search_term: str, size: int = 20) -> List[dict]:
                 "identifier": ident,
                 "url_website": thumb_url,
                 "page_url": detail_url,
-                "url_video": detail_url,
+                "url_video": direct_mp4,
                 "timestamp": int(time.time()),
                 "duration": 0
             })
@@ -2000,6 +2001,25 @@ threading.Thread(target=background_loop, daemon=True).start()
 threading.Thread(target=migrate_strm_files, daemon=True).start()
 
 
+@app.get("/pluto.m3u")
+def get_pluto_m3u():
+    lines = ["#EXTM3U"]
+    for title, cid in PLUTO_CHANNELS.items():
+        # Clean title
+        ch_name = title
+        stream_url = get_pluto_hls(title)
+        lines.append(f'#EXTINF:-1 tvg-id="{cid}" tvg-name="{ch_name}" group-title="Pluto TV",{ch_name}')
+        lines.append(stream_url)
+    content = "\n".join(lines) + "\n"
+    return Response(
+        content=content,
+        media_type="application/x-mpegurl",
+        headers={
+            "Content-Disposition": "inline; filename=pluto.m3u",
+            "Access-Control-Allow-Origin": "*"
+        }
+    )
+
 @app.options("/stream/{entry_id}")
 @app.options("/stream/{entry_id:path}")
 @app.options("/play/{entry_id}")
@@ -2880,8 +2900,8 @@ def index(request: Request, tab: str = "catalog", q: str = "", channel: str = ""
   <div class="card" style="margin-bottom:14px;">
     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
       <div>
-        <strong>Pluto TV Catalog</strong>
-        <div class="muted" style="font-size:0.85rem;">Curated FAST channels & On-Demand series for Jellyfin (stored in /media/Pluto/).</div>
+        <strong>Pluto TV Catalog & Live TV Tuner</strong>
+        <div class="muted" style="font-size:0.85rem;">Curated FAST channels. In Jellyfin für verzögerungsfreien Live-Start: <strong>Dashboard ➔ Live TV ➔ M3U Tuner</strong> mit URL: <code style="background:#222630; padding:2px 6px; border-radius:4px; color:#93c5fd;">{cfg.get('base_url','http://192.168.178.200:8082').rstrip('/')}/pluto.m3u</code></div>
       </div>
       <form method="post" action="/catalog/sync?provider=pluto&tab=pluto">
         <button type="submit" class="btn-sync">{t('btn_sync_now', lang)}</button>
