@@ -785,6 +785,32 @@ def query_mediathek(search_term: str, channel: str = "", size: int = 80) -> List
     return data.get("result", {}).get("results", [])
 
 
+def search_pluto_titles(title: str, max_items: int = 10) -> List[dict]:
+    clean = re.sub(r"[^a-zA-Z0-9]+", "-", title.strip().lower()).strip("-")
+    test_url = f"https://pluto.tv/on-demand/series/{clean}"
+    try:
+        cmd = ["yt-dlp", "-J", "--flat-playlist", test_url]
+        res = run_tracked_cmd(cmd, timeout=30)
+        if res.returncode == 0:
+            meta = json.loads(res.stdout)
+            entries = meta.get("entries") or [meta]
+            out = []
+            for idx, e in enumerate(entries[:max_items], start=1):
+                out.append({
+                    "title": e.get("title") or f"{title} - Episode {idx}",
+                    "topic": title,
+                    "channel": "Pluto TV",
+                    "description": e.get("description") or "",
+                    "url_website": e.get("webpage_url") or e.get("url") or test_url,
+                    "url_video": "",
+                    "timestamp": int(time.time()),
+                    "duration": int(e.get("duration") or 0)
+                })
+            return out
+    except Exception as e:
+        print(f"[Pluto Fetch Error] {e}")
+    return []
+
 def query_archive_org(search_term: str, size: int = 30) -> List[dict]:
     params = {
         "q": f"mediatype:movies AND ({search_term})",
@@ -1598,6 +1624,33 @@ def run_catalog_sync(target_prov: str = "all"):
                         )
                 except Exception as e:
                     print(f"[Sync Archive Error] {a_data['title']}: {e}")
+
+    # 3. Pluto TV Sync
+    if target_prov in ("all", "pluto"):
+        active_p = cfg.get("active_presets_pluto", ["pluto_comedy", "pluto_scifi"])
+        for p_key in active_p:
+            if cancel_requested.is_set():
+                break
+            if p_key in CATALOG_PRESETS_PLUTO:
+                p_data = CATALOG_PRESETS_PLUTO[p_key]
+                for s_title in p_data.get("shows", []):
+                    if cancel_requested.is_set():
+                        break
+                    try:
+                        results = search_pluto_titles(s_title, max_items=max_eps)
+                        if results:
+                            import_mediathek_items(
+                                s_title,
+                                "Pluto TV",
+                                results,
+                                mode=cat_mode,
+                                subscribe=True,
+                                category=p_data["category"],
+                                is_movie=p_data.get("is_movie", False),
+                                provider="Pluto"
+                            )
+                    except Exception as e:
+                        print(f"[Sync Pluto Error] {s_title}: {e}")
 
     trigger_jellyfin_refresh(cfg)
     if not cancel_requested.is_set():
