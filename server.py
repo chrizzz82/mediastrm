@@ -27,6 +27,72 @@ USER_AGENT = "Mediathek-STRM/1.0 (Jellyfin Companion)"
 
 state_lock = threading.Lock()
 stream_cache: Dict[str, dict] = {}
+
+# Kuratierte Katalog-Pakete fuer den Fernseher & Jellyfin
+CATALOG_PRESETS = {
+    "krimi": {
+        "title": "Krimi & Spannung",
+        "description": "Kult-Krimis & Ermittler (Tatort, Polizeiruf 110, Nord bei Nordwest, Tatortreiniger)",
+        "icon": "🕵️",
+        "shows": [
+            {"title": "Tatort", "channel": "ARD"},
+            {"title": "Polizeiruf 110", "channel": "ARD"},
+            {"title": "Nord bei Nordwest", "channel": "ARD"},
+            {"title": "Der Tatortreiniger", "channel": "NDR"},
+            {"title": "Der Staatsanwalt", "channel": "ZDF"},
+            {"title": "Der Bergdoktor", "channel": "ZDF"}
+        ]
+    },
+    "doku": {
+        "title": "Dokus & Wissen",
+        "description": "Faszinierende Dokumentationen, Natur & Geschichte (Terra X, Feuer & Flamme, Planet Erde)",
+        "icon": "🌍",
+        "shows": [
+            {"title": "Terra X", "channel": "ZDF"},
+            {"title": "Feuer & Flamme", "channel": "WDR"},
+            {"title": "Leschs Kosmos", "channel": "ZDF"},
+            {"title": "Planet Erde", "channel": ""},
+            {"title": "Die großen Kriminalfälle", "channel": "ARD"}
+        ]
+    },
+    "satire": {
+        "title": "Satire & Comedy",
+        "description": "Scharfe Satire & humorvolle Rückblicke (heute-show, Magazin Royale, Die Anstalt, extra 3)",
+        "icon": "🎭",
+        "shows": [
+            {"title": "heute-show", "channel": "ZDF"},
+            {"title": "ZDF Magazin Royale", "channel": "ZDF"},
+            {"title": "Die Anstalt", "channel": "ZDF"},
+            {"title": "extra 3", "channel": "NDR"},
+            {"title": "Nuhr im Ersten", "channel": "ARD"}
+        ]
+    },
+    "reportage": {
+        "title": "Reportagen & Investigativ",
+        "description": "Journalistische Recherchen & Reportagen (STRG_F, Y-Kollektiv, Panorama, Monitor)",
+        "icon": "📰",
+        "shows": [
+            {"title": "STRG_F", "channel": "NDR"},
+            {"title": "Y-Kollektiv", "channel": "Radio Bremen"},
+            {"title": "Panorama", "channel": "NDR"},
+            {"title": "Monitor", "channel": "WDR"},
+            {"title": "Die Story im Ersten", "channel": "ARD"}
+        ]
+    },
+    "kinder": {
+        "title": "Kinder & Familie",
+        "description": "Unterhaltung und Wissen für Groß und Klein (Maus, Löwenzahn, Pfefferkörner)",
+        "icon": "🐭",
+        "shows": [
+            {"title": "Die Sendung mit der Maus", "channel": "WDR"},
+            {"title": "Löwenzahn", "channel": "ZDF"},
+            {"title": "Die Pfefferkörner", "channel": "NDR"},
+            {"title": "Wissen macht Ah!", "channel": "WDR"},
+            {"title": "Checker Tobi", "channel": "BR"}
+        ]
+    }
+}
+
 progress_state = {
     "active": False,
     "percent": 0,
@@ -44,7 +110,12 @@ DEFAULT_CONFIG = {
     "default_mode": "strm",
     "use_proxy_in_strm": True,
     "auto_cleanup_expired": True,
-    "sync_interval_hours": 12
+    "sync_interval_hours": 12,
+    "catalog_enabled": True,
+    "catalog_active_presets": ["krimi", "doku", "satire"],
+    "catalog_custom_shows": [],
+    "catalog_max_episodes_per_show": 10,
+    "catalog_auto_sync": True
 }
 
 
@@ -586,12 +657,79 @@ def run_subscription_sync():
             trigger_jellyfin_refresh(cfg)
 
 
+
+def run_catalog_sync():
+    cfg = load_config()
+    if not cfg.get("catalog_enabled", True):
+        return
+
+    active_presets = cfg.get("catalog_active_presets", ["krimi", "doku", "satire"])
+    custom_shows = cfg.get("catalog_custom_shows", [])
+    max_eps = max(1, int(cfg.get("catalog_max_episodes_per_show", 10)))
+
+    all_shows = []
+    for p_key in active_presets:
+        if p_key in CATALOG_PRESETS:
+            all_shows.extend(CATALOG_PRESETS[p_key]["shows"])
+    for cs in custom_shows:
+        if isinstance(cs, str) and cs.strip():
+            all_shows.append({"title": cs.strip(), "channel": ""})
+        elif isinstance(cs, dict) and cs.get("title"):
+            all_shows.append(cs)
+
+    # Deduplizieren
+    seen = set()
+    unique_shows = []
+    for s in all_shows:
+        k = (s["title"].lower(), s.get("channel", "").lower())
+        if k not in seen:
+            seen.add(k)
+            unique_shows.append(s)
+
+    progress_state.update({
+        "active": True,
+        "percent": 0,
+        "current": f"Auto-Katalog Aktualisierung startet ({len(unique_shows)} Sendungen)...",
+        "done": 0,
+        "total": len(unique_shows),
+        "last_msg": ""
+    })
+
+    try:
+        for idx, show_info in enumerate(unique_shows, start=1):
+            s_title = show_info["title"]
+            s_chan = show_info.get("channel", "")
+            progress_state["current"] = f"Katalog: {s_title} ({idx}/{len(unique_shows)})"
+            try:
+                results = query_mediathek(s_title, channel=s_chan, size=max_eps * 3)
+                exact = [r for r in results if r.get("topic", "").strip().lower() == s_title.strip().lower()]
+                if not exact:
+                    exact = results[:max_eps]
+                # Neueste zuerst
+                exact_sorted = sorted(exact, key=lambda x: x.get("timestamp", 0), reverse=True)[:max_eps]
+                if exact_sorted:
+                    import_mediathek_items(s_title, s_chan, exact_sorted, mode="strm", subscribe=True)
+            except Exception as e:
+                print(f"[Katalog-Sync Fehler] {s_title}: {e}")
+
+            progress_state["done"] = idx
+            progress_state["percent"] = int((idx / max(1, len(unique_shows))) * 100)
+
+        trigger_jellyfin_refresh(cfg)
+        progress_state["last_msg"] = f"Katalog fertig: {len(unique_shows)} Sendungen in Jellyfin gespiegelt!"
+    finally:
+        progress_state["active"] = False
+
+
 def background_loop():
     while True:
         cfg = load_config()
         interval = max(1, int(cfg.get("sync_interval_hours", 12)))
         time.sleep(interval * 3600)
         run_subscription_sync()
+        if cfg.get("catalog_enabled", True) and cfg.get("catalog_auto_sync", True):
+            run_catalog_sync()
+
 
 
 threading.Thread(target=background_loop, daemon=True).start()
@@ -625,6 +763,50 @@ def api_test_jellyfin():
     except Exception as e:
         return {"ok": False, "msg": str(e)}
 
+
+
+@app.post("/catalog/sync")
+def route_catalog_sync():
+    threading.Thread(target=run_catalog_sync, daemon=True).start()
+    return RedirectResponse("/?tab=catalog", status_code=303)
+
+
+@app.post("/catalog/config")
+def route_catalog_config(
+    catalog_enabled: Optional[str] = Form(None),
+    catalog_auto_sync: Optional[str] = Form(None),
+    catalog_max_episodes: int = Form(10),
+    active_presets: List[str] = Form([])
+):
+    cfg = load_config()
+    cfg["catalog_enabled"] = catalog_enabled == "on"
+    cfg["catalog_auto_sync"] = catalog_auto_sync == "on"
+    cfg["catalog_max_episodes_per_show"] = max(1, catalog_max_episodes)
+    cfg["catalog_active_presets"] = active_presets
+    save_config(cfg)
+    return RedirectResponse("/?tab=catalog", status_code=303)
+
+
+@app.post("/catalog/add-custom")
+def route_catalog_add_custom(show_title: str = Form(...)):
+    name = show_title.strip()
+    if name:
+        cfg = load_config()
+        custom = cfg.get("catalog_custom_shows", [])
+        if name not in custom:
+            custom.append(name)
+            cfg["catalog_custom_shows"] = custom
+            save_config(cfg)
+    return RedirectResponse("/?tab=catalog", status_code=303)
+
+
+@app.post("/catalog/delete-custom")
+def route_catalog_delete_custom(show_title: str = Form(...)):
+    cfg = load_config()
+    custom = [s for s in cfg.get("catalog_custom_shows", []) if s != show_title]
+    cfg["catalog_custom_shows"] = custom
+    save_config(cfg)
+    return RedirectResponse("/?tab=catalog", status_code=303)
 
 @app.post("/settings")
 def update_settings(
@@ -794,7 +976,7 @@ def delete_sub(sub_id: str):
 
 
 @app.get("/", response_class=HTMLResponse)
-def index(tab: str = "search", q: str = "", channel: str = ""):
+def index(tab: str = "catalog", q: str = "", channel: str = ""):
     cfg = load_config()
     state = load_state()
     entries = list(state.get("entries", {}).values())
@@ -824,6 +1006,49 @@ def index(tab: str = "search", q: str = "", channel: str = ""):
     sorted_shows = sorted(shows_map.values(), key=lambda x: x["latest_added"], reverse=True)
     count_strm = sum(1 for e in entries if e.get("mode") != "mp4")
     count_mp4 = sum(1 for e in entries if e.get("mode") == "mp4")
+
+    
+    # --- TAB: CATALOG ---
+    active_presets = set(cfg.get("catalog_active_presets", ["krimi", "doku", "satire"]))
+    custom_shows = cfg.get("catalog_custom_shows", [])
+    max_eps = cfg.get("catalog_max_episodes_per_show", 10)
+
+    total_catalog_shows = 0
+    for p_id in active_presets:
+        if p_id in CATALOG_PRESETS:
+            total_catalog_shows += len(CATALOG_PRESETS[p_id]["shows"])
+    total_catalog_shows += len(custom_shows)
+
+    catalog_cards_html = ""
+    for p_id, p_info in CATALOG_PRESETS.items():
+        is_checked = p_id in active_presets
+        shows_list_str = ", ".join(s["title"] for s in p_info["shows"])
+        catalog_cards_html += f"""
+        <div class="card" style="margin-bottom:12px; border-left: 4px solid {'#2563eb' if is_checked else '#374151'};">
+            <div class="card-head">
+                <label style="cursor:pointer; display:flex; align-items:center; gap:10px; font-size:1.05rem;">
+                    <input type="checkbox" name="active_presets" value="{p_id}" {'checked' if is_checked else ''} style="transform: scale(1.2);">
+                    <strong>{p_info['icon']} {html.escape(p_info['title'])}</strong>
+                    <span class="badge">{len(p_info['shows'])} Sendungen</span>
+                </label>
+            </div>
+            <p class="muted" style="margin: 6px 0 4px 28px;">{html.escape(p_info['description'])}</p>
+            <div class="muted" style="margin-left: 28px; font-size:0.82rem; color:#60a5fa;">Enthält: {html.escape(shows_list_str)}</div>
+        </div>
+        """
+
+    custom_shows_rows = "".join(
+        f"""<tr>
+            <td><strong>{html.escape(s)}</strong></td>
+            <td style="text-align:right;">
+                <form method="post" action="/catalog/delete-custom" style="display:inline;">
+                    <input type="hidden" name="show_title" value="{html.escape(s)}">
+                    <button type="submit" class="danger" style="padding:4px 8px; font-size:0.8rem;">Entfernen</button>
+                </form>
+            </td>
+        </tr>"""
+        for s in custom_shows
+    )
 
     search_html = ""
     if tab == "search" and q.strip():
@@ -980,6 +1205,7 @@ def index(tab: str = "search", q: str = "", channel: str = ""):
 </head>
 <body>
   <div class="nav">
+    <a href="/?tab=catalog" class="{'active' if tab=='catalog' else ''}">✨ Auto-Katalog (TV)</a>
     <a href="/?tab=search" class="{'active' if tab=='search' else ''}">Mediathek-Suche</a>
     <a href="/?tab=url" class="{'active' if tab=='url' else ''}">Eigene URL</a>
     <a href="/?tab=library" class="{'active' if tab=='library' else ''}">Verlauf & Bibliothek ({len(sorted_shows)})</a>
@@ -990,6 +1216,67 @@ def index(tab: str = "search", q: str = "", channel: str = ""):
     <div id="progressText">Verarbeitung läuft...</div>
     <div class="bar-bg"><div id="progressFill" class="bar-fill"></div></div>
   </div>
+
+  
+  {f'''
+  <div class="banner">
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:16px;">
+      <div>
+        <h2 style="margin:0 0 6px 0; font-size:1.35rem;">📺 Automatischer Katalog für Smart-TV & Apps</h2>
+        <p style="margin:0; color:#bfdbfe; font-size:0.92rem; max-width:700px;">
+          Befüllt deine Jellyfin-Bibliothek automatisch mit den beliebtesten Mediathek-Sendungen als schlanke <strong>0-MB-STRM-Dateien</strong>. 
+          Auf dem Fernseher (Android TV, Fire TV, Apple TV) und in Apps (Moonfin) kannst du sofort mit der <strong>Fernbedienung stöbern und suchen</strong>!
+        </p>
+      </div>
+      <form method="post" action="/catalog/sync">
+        <button type="submit" class="success">🚀 Katalog jetzt aktualisieren</button>
+      </form>
+    </div>
+  </div>
+
+  <form method="post" action="/catalog/config">
+    <div class="card" style="margin-bottom:16px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+        <div style="display:flex; gap:16px; align-items:center; flex-wrap:wrap;">
+          <label class="chk" style="font-size:0.95rem;">
+            <input type="checkbox" name="catalog_enabled" {'checked' if cfg.get('catalog_enabled', True) else ''}> <strong>Auto-Katalog aktiv</strong>
+          </label>
+          <label class="chk" style="font-size:0.95rem;">
+            <input type="checkbox" name="catalog_auto_sync" {'checked' if cfg.get('catalog_auto_sync', True) else ''}> Regelmäßig im Hintergrund aktualisieren
+          </label>
+        </div>
+        <div class="inline-form">
+          <label style="font-size:0.9rem;">Max. Folgen pro Sendung:
+            <input type="number" name="catalog_max_episodes" value="{max_eps}" min="1" max="50" style="width:70px;">
+          </label>
+          <button type="submit">Konfiguration speichern</button>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin: 20px 0 10px 0;">📦 Kuratierte Themen-Pakete (Klick zum Aktivieren)</h3>
+    {catalog_cards_html}
+
+    <div style="text-align:right; margin-top:12px; margin-bottom:24px;">
+      <button type="submit">Ausgewählte Pakete speichern</button>
+    </div>
+  </form>
+
+  <h3 style="margin-top:28px;">➕ Eigene Wunsch-Sendungen für den automatischen TV-Katalog</h3>
+  <div class="card">
+    <p class="muted">Trage hier Sendungsnamen ein, die Mediathek-STRM automatisch für deinen Fernseher spiegeln soll (z. B. "Die Rosenheim-Cops" oder "Markus Lanz"):</p>
+    <form method="post" action="/catalog/add-custom" class="inline-form" style="margin-bottom:14px;">
+      <input type="text" name="show_title" placeholder="Name der Sendung..." style="min-width:320px;" required>
+      <button type="submit">Zur Katalog-Automatik hinzufügen</button>
+    </form>
+    {f"""
+    <table>
+      <thead><tr><th>Eigene Sendung</th><th style="text-align:right;">Aktion</th></tr></thead>
+      <tbody>{custom_shows_rows}</tbody>
+    </table>
+    """ if custom_shows else "<p class='muted'>Noch keine eigenen Sendungen hinzugefügt.</p>"}
+  </div>
+  ''' if tab == 'catalog' else ''}
 
   {f'''
   <form method="get" action="/" class="inline-form" style="margin-bottom:20px;">
