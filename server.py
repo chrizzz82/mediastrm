@@ -103,6 +103,12 @@ TRANSLATIONS = {
         "no_subs": "Keine aktiven Abonnements.",
         "btn_sub_cancel": "Abo kündigen",
         "btn_download_season": "Alle Folgen als MP4 laden",
+        "btn_fetch_all": "Alle Folgen laden",
+        "btn_fetch_all_title": "Alle in der Mediathek verfügbaren Folgen dieser Sendung suchen und importieren",
+        "msg_complete_success": "Vervollständigung abgeschlossen",
+        "btn_cleanup_duplicates": "Duplikate bereinigen",
+        "btn_cleanup_duplicates_title": "Bereinigt doppelte Folgen, alte Dateinamen und verwaiste Dateien von der Festplatte",
+        "msg_cleanup_done": "Duplikate erfolgreich bereinigt.",
         "btn_download_single": "Als MP4 laden",
         "show_entries_toggle": "Folgen anzeigen",
         "settings_heading": "System-Einstellungen & Jellyfin-Anbindung",
@@ -190,6 +196,12 @@ TRANSLATIONS = {
         "no_subs": "No active subscriptions.",
         "btn_sub_cancel": "Cancel subscription",
         "btn_download_season": "Download all episodes as MP4",
+        "btn_fetch_all": "Fetch all episodes",
+        "btn_fetch_all_title": "Search and import all available episodes of this show",
+        "msg_complete_success": "Completion finished",
+        "btn_cleanup_duplicates": "Clean up duplicates",
+        "btn_cleanup_duplicates_title": "Cleans up duplicate episodes, legacy filenames and orphaned files from disk",
+        "msg_cleanup_done": "Duplicates cleaned up successfully.",
         "btn_download_single": "Download as MP4",
         "show_entries_toggle": "Show episodes",
         "settings_heading": "System Settings & Jellyfin Integration",
@@ -430,7 +442,11 @@ def normalize_title(show_title: str, ep_title: str) -> str:
     t_val = re.sub(r'^' + s_esc + r'(?:\s*[\(\[]?\d+[\)\]]?)?\s*[:\-\|]\s*', '', t_val, flags=re.IGNORECASE)
     t_val = re.sub(r'^(?:zdf|ard|ndr|wdr|mdr|swr|br|hr|rbb|arte|3sat)\s*besseresser\s*[:\-\|]\s*', '', t_val, flags=re.IGNORECASE)
     t_val = re.sub(r'^besseresser\s*[:\-\|]\s*', '', t_val, flags=re.IGNORECASE)
-    t_val = re.sub(r'^(?:folge|episode|s\d+\s*e\d+)\s*[:\-\|\s]?\s*\d*\s*[:\-\|]?\s*', '', t_val, flags=re.IGNORECASE)
+    t_val = re.sub(r'\bS\d{1,2}[\s\.\-_/]*E\d{1,3}\b\s*[:\-\|]?\s*', '', t_val, flags=re.IGNORECASE)
+    t_val = re.sub(r'\b(?:Staffel|Season)\s*\d{1,2}\s*[:\-\|,]?\s*', '', t_val, flags=re.IGNORECASE)
+    m_fe = re.match(r'^(?:folge|episode)\s*\d+\s*[:\-\|]\s*(.+)$', t_val, flags=re.IGNORECASE)
+    if m_fe:
+        t_val = m_fe.group(1)
     t_val = re.sub(r'^\(\d+\)\s*[:\-\|]?\s*', '', t_val, flags=re.IGNORECASE)
     t_val = re.sub(r'[\s\(]+(?:vom\s+)?\d{1,2}\.\d{1,2}\.\d{2,4}[\)]?', '', t_val, flags=re.IGNORECASE)
     t_val = re.sub(r'\s+', ' ', t_val).strip(' -:.,')
@@ -721,6 +737,99 @@ def fetch_thumbnail(item_url: str, dest: Path, stream_url: str = "") -> bool:
     return False
 
 
+def ensure_category_art(cat_dir: Path, thumb_src: Path):
+    if not thumb_src or not thumb_src.exists():
+        return
+    for art_name in ("poster.jpg", "folder.jpg"):
+        art_dest = cat_dir / art_name
+        if not art_dest.exists():
+            try:
+                shutil.copy2(thumb_src, art_dest)
+            except Exception:
+                pass
+
+
+def cleanup_show_duplicates(show_dir: Path, show_title: str):
+    if not show_dir.exists():
+        return
+    video_files = list(show_dir.glob("**/*.strm")) + list(show_dir.glob("**/*.mp4"))
+    groups = {}
+    for vf in video_files:
+        norm = normalize_title(show_title, vf.stem)
+        groups.setdefault(norm, []).append(vf)
+        
+    for norm, files in groups.items():
+        if len(files) <= 1:
+            continue
+            
+        def file_score(f: Path) -> tuple:
+            is_mp4 = 1 if f.suffix.lower() == ".mp4" else 0
+            has_s_e = 1 if re.search(r'\bS\d{2}E\d{2}\b', f.name, re.IGNORECASE) else 0
+            in_season = 1 if f.parent.name.startswith("Season ") else 0
+            mtime = f.stat().st_mtime if f.exists() else 0
+            return (is_mp4, has_s_e, in_season, mtime)
+            
+        sorted_files = sorted(files, key=file_score, reverse=True)
+        keeper = sorted_files[0]
+        
+        for dup in sorted_files[1:]:
+            try:
+                dup.unlink(missing_ok=True)
+                dup.with_suffix(".nfo").unlink(missing_ok=True)
+                dup.with_name(dup.stem + "-thumb.jpg").unlink(missing_ok=True)
+                for ext in (".de.srt", ".de.vtt"):
+                    dup.with_suffix(ext).unlink(missing_ok=True)
+            except Exception:
+                pass
+
+    for s_dir in list(show_dir.glob("Season *")):
+        if s_dir.is_dir():
+            remaining = list(s_dir.iterdir())
+            has_video = any(f.suffix.lower() in (".strm", ".mp4") for f in remaining)
+            if not has_video:
+                shutil.rmtree(s_dir, ignore_errors=True)
+
+
+def cleanup_all_duplicates():
+    cfg = load_config()
+    media_root = Path(cfg.get("media_root", "/media"))
+    if not media_root.exists():
+        return
+    for cat_dir in media_root.iterdir():
+        if cat_dir.is_dir():
+            for show_dir in cat_dir.iterdir():
+                if show_dir.is_dir():
+                    cleanup_show_duplicates(show_dir, show_dir.name)
+    load_state()
+
+def extract_season_episode(text: str, default_ep: int = 1) -> tuple[int, int]:
+    if not text:
+        return 1, default_ep
+    
+    # 1. S02E05, S2E5, S02/E05, S2.E5, S2_E5
+    m = re.search(r'\bS(\d{1,2})[\s\.\-_/]*E(\d{1,3})\b', text, re.IGNORECASE)
+    if m:
+        return max(1, int(m.group(1))), max(1, int(m.group(2)))
+        
+    # 2. Staffel 2, Folge 5 / Staffel 2 Episode 5 / Season 2 Episode 5
+    m = re.search(r'\b(?:Staffel|Season)\s*(\d{1,2})(?:[^\w\d]+(?:Folge|Episode)\s*(\d{1,3}))?', text, re.IGNORECASE)
+    if m:
+        s = max(1, int(m.group(1)))
+        e = max(1, int(m.group(2))) if m.group(2) else default_ep
+        return s, e
+        
+    # 3. Standalone 'Staffel 2' / 'Season 2'
+    m = re.search(r'\b(?:Staffel|Season)\s*(\d{1,2})\b', text, re.IGNORECASE)
+    if m:
+        return max(1, int(m.group(1))), default_ep
+        
+    # 4. Standalone 'Folge 15' / 'Episode 15'
+    m = re.search(r'\b(?:Folge|Episode)\s*(\d{1,3})\b', text, re.IGNORECASE)
+    if m:
+        return 1, max(1, int(m.group(1)))
+        
+    return 1, default_ep
+
 def download_subtitle(sub_url: str, base_path: Path):
     if not sub_url:
         return
@@ -852,7 +961,8 @@ def import_mediathek_items(
                 download_subtitle(it.get("url_subtitle", ""), base_path)
 
                 poster_file = movie_dir / "poster.jpg"
-                fetch_thumbnail(it.get("url_website", ""), poster_file, stream_url)
+                if fetch_thumbnail(it.get("url_website", ""), poster_file, stream_url):
+                    ensure_category_art(target_category_dir, poster_file)
 
                 state["entries"][entry_id] = {
                     "id": entry_id,
@@ -879,8 +989,7 @@ def import_mediathek_items(
         else:
             folder_name = sanitize_filename(show_title)
             show_dir = target_category_dir / folder_name
-            season_dir = show_dir / "Season 01"
-            season_dir.mkdir(parents=True, exist_ok=True)
+            show_dir.mkdir(parents=True, exist_ok=True)
 
             write_tvshow_nfo(
                 show_dir,
@@ -900,8 +1009,12 @@ def import_mediathek_items(
                 if not stream_url:
                     continue
 
+                season_num, ep_num = extract_season_episode(raw_ep_title, default_ep=idx)
+                season_dir = show_dir / f"Season {season_num:02d}"
+                season_dir.mkdir(parents=True, exist_ok=True)
+
                 safe_ep = sanitize_filename(ep_title, max_len=80)
-                base_name = f"{sanitize_filename(show_title, max_len=50)} - {safe_ep}"
+                base_name = f"{sanitize_filename(show_title, max_len=45)} - S{season_num:02d}E{ep_num:02d} - {safe_ep}"
                 base_path = season_dir / base_name
 
                 entry_id = make_entry_id(f"mvw_{sanitize_filename(show_title)}_{normalize_title(show_title, ep_title)}")
@@ -939,8 +1052,8 @@ def import_mediathek_items(
                 write_episode_nfo(
                     base_path.with_suffix(".nfo"),
                     title=ep_title,
-                    season=1,
-                    episode=idx,
+                    season=season_num,
+                    episode=ep_num,
                     plot=it.get("description", ""),
                     aired=aired,
                     studio=channel or it.get("channel", "Mediathek"),
@@ -950,10 +1063,15 @@ def import_mediathek_items(
 
                 thumb_file = base_path.with_name(base_path.stem + "-thumb.jpg")
                 if fetch_thumbnail(it.get("url_website", ""), thumb_file, stream_url):
-                    for art_name in ("poster.jpg", "backdrop.jpg", "season01-poster.jpg"):
+                    ensure_category_art(target_category_dir, thumb_file)
+                    for art_name in ("poster.jpg", "backdrop.jpg", f"season{season_num:02d}-poster.jpg"):
                         art_path = show_dir / art_name
                         if not art_path.exists():
                             shutil.copy2(thumb_file, art_path)
+                    for s_art in ("folder.jpg", "poster.jpg"):
+                        s_art_path = season_dir / s_art
+                        if not s_art_path.exists():
+                            shutil.copy2(thumb_file, s_art_path)
 
                 state["entries"][entry_id] = {
                     "id": entry_id,
@@ -977,6 +1095,8 @@ def import_mediathek_items(
 
                 progress_state["done"] = idx
                 progress_state["percent"] = int((idx / max(1, len(deduped_items))) * 100)
+
+            cleanup_show_duplicates(show_dir, show_title)
 
         trigger_jellyfin_refresh(cfg)
         if not cancel_requested.is_set():
@@ -1011,8 +1131,9 @@ def import_custom_url(
     })
 
     try:
-        cmd_meta = ["yt-dlp", "-J", "--flat-playlist", url]
-        res = run_tracked_cmd(cmd_meta, timeout=40)
+        clean_url = url.strip()
+        cmd_meta = ["yt-dlp", "-J", "--flat-playlist", "--yes-playlist", clean_url]
+        res = run_tracked_cmd(cmd_meta, timeout=60)
         if res.returncode != 0:
             raise ValueError(f"yt-dlp: {res.stderr[:200]}")
 
@@ -1023,8 +1144,7 @@ def import_custom_url(
         detected_title = custom_show_name.strip() or meta.get("title") or "YouTube Import"
         folder_name = sanitize_filename(detected_title)
         show_dir = target_category_dir / folder_name
-        season_dir = show_dir / "Season 01"
-        season_dir.mkdir(parents=True, exist_ok=True)
+        show_dir.mkdir(parents=True, exist_ok=True)
 
         write_tvshow_nfo(show_dir, title=detected_title, studio=meta.get("extractor_key") or "YouTube", plot=meta.get("description", ""))
 
@@ -1035,13 +1155,24 @@ def import_custom_url(
                 progress_state["last_msg"] = t("msg_cancelled", lang)
                 break
 
-            ep_title = clean_display_title(detected_title, it.get("title") or f"Video {idx}")
-            item_url = it.get("webpage_url") or it.get("url") or url
+            ep_raw_title = it.get("title") or f"Video {idx}"
+            ep_title = clean_display_title(detected_title, ep_raw_title)
+
+            vid_id = it.get("id") or it.get("url")
+            if vid_id and not str(vid_id).startswith("http"):
+                item_url = f"https://www.youtube.com/watch?v={vid_id}"
+            else:
+                item_url = it.get("webpage_url") or it.get("url") or clean_url
+
             progress_state["current"] = f"{ep_title} ({idx}/{len(raw_items)})"
 
-            entry_id = make_entry_id(f"yt_{it.get('id', idx)}_{idx}")
+            season_num, ep_num = extract_season_episode(ep_raw_title, default_ep=idx)
+            season_dir = show_dir / f"Season {season_num:02d}"
+            season_dir.mkdir(parents=True, exist_ok=True)
+
+            entry_id = make_entry_id(f"yt_{vid_id or idx}_{idx}")
             safe_ep = sanitize_filename(ep_title, max_len=80)
-            base_name = f"{sanitize_filename(detected_title, max_len=60)} - S01E{idx:02d} - {safe_ep}"
+            base_name = f"{sanitize_filename(detected_title, max_len=45)} - S{season_num:02d}E{ep_num:02d} - {safe_ep}"
             base_path = season_dir / base_name
 
             upload_date = it.get("upload_date") or ""
@@ -1089,10 +1220,15 @@ def import_custom_url(
 
             thumb_file = base_path.with_name(base_path.stem + "-thumb.jpg")
             if fetch_thumbnail(item_url, thumb_file):
-                for art_name in ("poster.jpg", "backdrop.jpg", "season01-poster.jpg"):
+                ensure_category_art(target_category_dir, thumb_file)
+                for art_name in ("poster.jpg", "backdrop.jpg", f"season{season_num:02d}-poster.jpg"):
                     art_path = show_dir / art_name
                     if not art_path.exists():
                         shutil.copy2(thumb_file, art_path)
+                for s_art in ("folder.jpg", "poster.jpg"):
+                    s_art_path = season_dir / s_art
+                    if not s_art_path.exists():
+                        shutil.copy2(thumb_file, s_art_path)
 
             state["entries"][entry_id] = {
                 "id": entry_id,
@@ -1117,6 +1253,7 @@ def import_custom_url(
             progress_state["done"] = idx
             progress_state["percent"] = int((idx / max(1, len(raw_items))) * 100)
 
+        cleanup_show_duplicates(show_dir, detected_title)
         trigger_jellyfin_refresh(cfg)
         if not cancel_requested.is_set():
             progress_state["last_msg"] = f"OK: {detected_title} ({len(raw_items)})"
@@ -1149,11 +1286,17 @@ def resolve_stream_url(entry: dict) -> Optional[str]:
     if is_direct_media:
         return direct
 
-    # Web portal stream (z.B. YouTube) -> Auflösen per yt-dlp
+    # Web portal stream (z.B. YouTube) -> Auflösen per yt-dlp mit Audio und Video
     target_url = page if (page and page.startswith("http")) else direct
     if target_url and target_url.startswith("http"):
         try:
-            cmd = ["yt-dlp", "-g", "--no-warnings", target_url]
+            cmd = [
+                "yt-dlp",
+                "-g",
+                "-f", "best[acodec!=none][vcodec!=none]/18/22/best",
+                "--no-warnings",
+                target_url
+            ]
             res = run_tracked_cmd(cmd, timeout=30)
             lines = [ln.strip() for ln in res.stdout.splitlines() if ln.strip().startswith("http")]
             if lines:
@@ -1502,6 +1645,46 @@ def route_upgrade_single(entry_id: str):
     return RedirectResponse("/?tab=library", status_code=303)
 
 
+def run_show_fetch_all(show_name: str, channel: str = "", category: str = "Serien"):
+    cancel_requested.clear()
+    cfg = load_config()
+    lang = cfg.get("language", "de")
+    progress_state.update({
+        "active": True,
+        "percent": 0,
+        "done": 0,
+        "total": 1,
+        "current": f"{t('progress_working', lang)}: {show_name}",
+        "last_msg": ""
+    })
+    try:
+        results = query_mediathek(show_name, channel=channel, size=250)
+        matching = [r for r in results if r.get("topic", "").strip().lower() == show_name.strip().lower()] or results
+        if matching:
+            import_mediathek_items(
+                show_name,
+                channel or (matching[0].get("channel", "") if matching else ""),
+                matching,
+                mode=cfg.get("default_mode", "strm"),
+                subscribe=True,
+                category=category,
+                is_movie=False,
+                provider="Mediathek"
+            )
+            progress_state["last_msg"] = f"{t('msg_complete_success', lang)}: {show_name} ({len(matching)} {t('label_entries_count', lang)})"
+        else:
+            progress_state["last_msg"] = f"{t('no_results', lang)}: {show_name}"
+    except Exception as e:
+        progress_state["last_msg"] = f"Error: {e}"
+    finally:
+        progress_state["active"] = False
+
+
+@app.post("/show/fetch-all")
+def route_fetch_all(show_name: str = Form(...), channel: str = Form(""), category: str = Form("Serien")):
+    threading.Thread(target=run_show_fetch_all, args=(show_name, channel, category), daemon=True).start()
+    return RedirectResponse("/?tab=library", status_code=303)
+
 @app.post("/show/download-all")
 def route_download_all(show_name: str = Form(...)):
     threading.Thread(target=run_show_download_all, args=(show_name,), daemon=True).start()
@@ -1523,6 +1706,13 @@ def delete_entry(entry_id: str):
     return RedirectResponse("/?tab=library", status_code=303)
 
 
+@app.post("/library/cleanup-duplicates")
+def route_cleanup_duplicates():
+    cleanup_all_duplicates()
+    cfg = load_config()
+    trigger_jellyfin_refresh(cfg)
+    return RedirectResponse("/?tab=library", status_code=303)
+
 @app.post("/delete/show")
 def delete_show(show_name: str = Form(...)):
     cfg = load_config()
@@ -1542,7 +1732,7 @@ def delete_show(show_name: str = Form(...)):
             base.with_name(base.stem + "-thumb.jpg").unlink(missing_ok=True)
 
             parent_dir = base.parent
-            show_dir = parent_dir.parent if parent_dir.name == "Season 01" else parent_dir
+            show_dir = parent_dir.parent if parent_dir.name.startswith("Season ") else parent_dir
             if show_dir.exists():
                 show_dirs_to_clean.add(show_dir)
 
@@ -1749,6 +1939,15 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
             badges.append('<span class="badge ok">MP4</span>')
         badges_html = " ".join(badges)
 
+        fetch_all_btn = f'''
+            <form method="post" action="/show/fetch-all" style="display:inline; margin-right:4px;">
+                <input type="hidden" name="show_name" value="{html.escape(s_title)}">
+                <input type="hidden" name="channel" value="{html.escape(s_chan)}">
+                <input type="hidden" name="category" value="{html.escape(s_cat)}">
+                <button type="submit" class="btn-sm" style="background:#15803d;" title="{t('btn_fetch_all_title', lang)}">{t('btn_fetch_all', lang)}</button>
+            </form>
+        ''' if s.get("provider", "Mediathek").lower() == "mediathek" else ""
+
         download_all_btn = f'''
             <form method="post" action="/show/download-all" style="display:inline; margin-right:4px;">
                 <input type="hidden" name="show_name" value="{html.escape(s_title)}">
@@ -1786,7 +1985,7 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
                     <span class="muted" style="margin-left:10px; font-size:0.8rem;">{added_date}</span>
                 </div>
                 <div>
-                    {download_all_btn}
+                    {fetch_all_btn} {download_all_btn}
                     <form method="post" action="/delete/show" style="display:inline;" onsubmit="return confirm('{t('confirm_delete_show', lang)}');">
                         <input type="hidden" name="show_name" value="{html.escape(s_title)}">
                         <button type="submit" class="btn-danger-sm">{t('btn_delete', lang)}</button>
@@ -2033,7 +2232,10 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
         <strong>Medien-Übersicht</strong>
         <span class="muted" style="margin-left:8px;">{len(sorted_shows)} Sendungen/Filme | {count_strm} STRM Streams | {count_mp4} Lokale MP4s</span>
       </div>
-      <div>
+      <div style="display:flex; gap:8px;">
+        <form method="post" action="/library/cleanup-duplicates" style="display:inline;">
+          <button type="submit" class="btn-sm" style="background:#4b5563; padding:8px 12px; font-weight:600;" title="{t('btn_cleanup_duplicates_title', lang)}">🧹 {t('btn_cleanup_duplicates', lang)}</button>
+        </form>
         <form method="post" action="/catalog/sync" style="display:inline;">
           <button type="submit" class="btn-sync">{t('btn_sync_now', lang)}</button>
         </form>
@@ -2116,7 +2318,7 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
         }} else {{
           if (box.style.display === 'block') {{
             box.style.display = 'none';
-            if (data.last_msg) alert(data.last_msg);
+            // No modal alert - smooth reload
             window.location.reload();
           }}
         }}
