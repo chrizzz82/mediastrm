@@ -15,7 +15,7 @@ import requests
 from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-app = FastAPI(title="Mediathek-STRM Universal")
+app = FastAPI(title="Mediathek-STRM")
 
 DATA_DIR = Path("/data")
 DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -23,7 +23,6 @@ CONFIG_FILE = DATA_DIR / "config.json"
 STATE_FILE = DATA_DIR / "state.json"
 
 MVW_API_URL = "https://mediathekviewweb.de/api/query"
-ARCHIVE_API_URL = "https://archive.org/advancedsearch.php"
 USER_AGENT = "Mediathek-STRM/1.0 (Jellyfin Companion)"
 
 state_lock = threading.Lock()
@@ -45,13 +44,13 @@ progress_state = {
 # Vollständige Sprachübersetzungen (English as Default / Deutsch)
 TRANSLATIONS = {
     "en": {
-        "nav_mediathek": "Mediathek (TV)",
+        "nav_catalog": "Public TV (ÖRR)",
         "nav_pluto": "Pluto TV",
         "nav_archive": "Internet Archive",
         "nav_freemovies": "Free Movies",
         "nav_redbull": "Red Bull TV",
-        "nav_youtube": "YouTube / URL",
-        "nav_search": "Search",
+        "nav_youtube": "YouTube / Web",
+        "nav_search": "Global Search",
         "nav_url": "Custom URL",
         "nav_library": "Library",
         "nav_settings": "Settings",
@@ -141,13 +140,13 @@ TRANSLATIONS = {
         "cat_eigene": "Custom"
     },
     "de": {
-        "nav_mediathek": "Mediathek (TV)",
+        "nav_catalog": "Mediathek (ÖRR)",
         "nav_pluto": "Pluto TV",
         "nav_archive": "Internet Archive",
         "nav_freemovies": "Freie Spielfilme",
         "nav_redbull": "Red Bull TV",
-        "nav_youtube": "YouTube / URL",
-        "nav_search": "Suche",
+        "nav_youtube": "YouTube / Web",
+        "nav_search": "Gesamtsuche",
         "nav_url": "Eigene URL",
         "nav_library": "Bibliothek",
         "nav_settings": "Einstellungen",
@@ -439,6 +438,125 @@ CATALOG_PRESETS = {
     }
 }
 
+
+CATALOG_PRESETS_PLUTO = {
+    "pluto_comedy": {
+        "title": "Comedy & Cartoons",
+        "category": "Comedy",
+        "is_movie": False,
+        "shows": ["South Park", "Stromberg", "Comedy Central Classics"]
+    },
+    "pluto_scifi": {
+        "title": "Sci-Fi & Cult Classics",
+        "category": "SciFi",
+        "is_movie": False,
+        "shows": ["Star Trek", "Andromeda", "Doctor Who Classics"]
+    },
+    "pluto_mystery": {
+        "title": "Mystery & Investigation",
+        "category": "Mystery",
+        "is_movie": False,
+        "shows": ["Medical Detectives", "Forensic Files", "Cold Case Stories"]
+    },
+    "pluto_docs": {
+        "title": "Documentaries & Reality",
+        "category": "Dokus",
+        "is_movie": False,
+        "shows": ["Top Gear", "Ice Road Truckers", "Nature Specials"]
+    },
+    "pluto_movies": {
+        "title": "Feature Films & Cinema",
+        "category": "Movies",
+        "is_movie": True,
+        "shows": ["Action Cinema", "Thriller Specials", "Classic Cinema"]
+    }
+}
+
+CATALOG_PRESETS_ARCHIVE = {
+    "archive_noir": {
+        "title": "Classic Film Noir (1940s-1950s)",
+        "category": "FilmNoir",
+        "query": "Film Noir",
+        "is_movie": True,
+        "shows": ["D.O.A.", "The Stranger", "Scarlet Street"]
+    },
+    "archive_silent": {
+        "title": "Silent Film Classics",
+        "category": "SilentEra",
+        "query": "Charlie Chaplin OR Buster Keaton",
+        "is_movie": True,
+        "shows": ["Charlie Chaplin", "Buster Keaton", "Georges Melies"]
+    },
+    "archive_western": {
+        "title": "Classic Westerns & Americana",
+        "category": "Western",
+        "query": "Classic Western",
+        "is_movie": True,
+        "shows": ["John Wayne", "Western Legends"]
+    },
+    "archive_history": {
+        "title": "Historical Archives & Newsreels",
+        "category": "History",
+        "query": "Universal Newsreel",
+        "is_movie": True,
+        "shows": ["Universal Newsreel", "Historical Archives"]
+    }
+}
+
+CATALOG_PRESETS_FREEMOVIES = {
+    "freemovies_action": {
+        "title": "Action & Thriller Feature Films",
+        "category": "Action",
+        "is_movie": True,
+        "shows": ["Action Feature Films", "Thriller Cinema"]
+    },
+    "freemovies_scifi": {
+        "title": "Sci-Fi & Fantasy Feature Films",
+        "category": "SciFi",
+        "is_movie": True,
+        "shows": ["Sci-Fi Feature Films", "Fantasy Cinema"]
+    },
+    "freemovies_arthouse": {
+        "title": "Arthouse, Drama & Award Winners",
+        "category": "Arthouse",
+        "is_movie": True,
+        "shows": ["Arthouse Cinema", "Independent Drama"]
+    },
+    "freemovies_comedy": {
+        "title": "Comedy & Family Cinema",
+        "category": "Comedy",
+        "is_movie": True,
+        "shows": ["Comedy Movies", "Family Entertainment"]
+    }
+}
+
+CATALOG_PRESETS_REDBULL = {
+    "redbull_bike": {
+        "title": "Mountain Bike & Action Sports",
+        "category": "Bike",
+        "is_movie": False,
+        "shows": ["Red Bull Bike", "Rampage Specials"]
+    },
+    "redbull_surf": {
+        "title": "Snow & Surf Expeditions",
+        "category": "SnowSurf",
+        "is_movie": False,
+        "shows": ["Surfing Expeditions", "Snowboarding Cinema"]
+    },
+    "redbull_motorsport": {
+        "title": "Motorsport & Rally",
+        "category": "Motorsport",
+        "is_movie": False,
+        "shows": ["Motorsport Highlights", "Rally Expeditions"]
+    },
+    "redbull_docs": {
+        "title": "Feature Documentaries & Inspiring Stories",
+        "category": "Documentaries",
+        "is_movie": False,
+        "shows": ["Inspiring Documentaries", "Culture Specials"]
+    }
+}
+
 DEFAULT_CONFIG = {
     "language": "en",
     "media_root": "/media",
@@ -452,6 +570,10 @@ DEFAULT_CONFIG = {
     "sync_interval_hours": 12,
     "catalog_enabled": True,
     "catalog_active_presets": ["filme", "krimi", "kochen", "doku", "satire"],
+    "active_presets_pluto": ["pluto_comedy", "pluto_scifi"],
+    "active_presets_archive": ["archive_noir", "archive_silent"],
+    "active_presets_freemovies": ["freemovies_action"],
+    "active_presets_redbull": ["redbull_bike", "redbull_docs"],
     "catalog_custom_shows": [],
     "catalog_max_episodes_per_show": 10,
     "catalog_auto_sync": True
@@ -553,11 +675,19 @@ def load_state() -> dict:
     changed = False
 
     for eid, ent in entries.items():
+        f_path = Path(ent.get("file_path", ""))
+        b_path = Path(ent.get("base_path", ""))
+        file_exists = (f_path.exists() and f_path.is_file()) or b_path.with_suffix(".strm").exists() or b_path.with_suffix(".mp4").exists()
+        if not file_exists:
+            changed = True
+            continue
+
+        prov = ent.get("provider") or "Mediathek"
         s_title = ent.get("show") or "Unbekannt"
         raw_t = ent.get("title") or ""
         norm_s = s_title.strip().lower()
         norm_e = normalize_title(s_title, raw_t)
-        key = (norm_s, norm_e)
+        key = (prov.lower(), norm_s, norm_e)
 
         clean_t = clean_display_title(s_title, raw_t)
         if clean_t != raw_t:
@@ -655,7 +785,7 @@ def query_mediathek(search_term: str, channel: str = "", size: int = 80) -> List
     return data.get("result", {}).get("results", [])
 
 
-def query_archive_org(search_term: str, size: int = 40) -> List[dict]:
+def query_archive_org(search_term: str, size: int = 30) -> List[dict]:
     params = {
         "q": f"mediatype:movies AND ({search_term})",
         "fl[]": ["identifier", "title", "year", "description", "downloads"],
@@ -687,7 +817,7 @@ def query_archive_org(search_term: str, size: int = 40) -> List[dict]:
             })
         return results
     except Exception as e:
-        print(f"[Archive Query] {e}")
+        print(f"[Archive Query Error] {e}")
         return []
 
 def pick_best_mvw_url(item: dict) -> str:
@@ -862,7 +992,7 @@ def import_mediathek_items(
     media_root = Path(cfg.get("media_root", "/media"))
 
     target_prov_dir = media_root / sanitize_filename(provider or "Mediathek")
-    target_category_dir = target_prov_dir / sanitize_filename(category or "Serien")
+    target_category_dir = target_prov_dir / sanitize_filename(category or "General")
     target_category_dir.mkdir(parents=True, exist_ok=True)
 
     sorted_items = sorted(
@@ -1102,7 +1232,7 @@ def import_mediathek_items(
         progress_state["active"] = False
 
 
-def import_custom_url(url: str, custom_show_name: str, mode: str, category: str = "Eigene", provider: str = "YouTube"):
+def import_custom_url(url: str, custom_show_name: str, mode: str, category: str = "General", provider: str = "YouTube"):
     cfg = load_config()
     lang = cfg.get("language", "en")
     state = load_state()
@@ -1405,96 +1535,74 @@ def run_subscription_sync():
             trigger_jellyfin_refresh(cfg)
 
 
-def run_catalog_sync():
+def run_catalog_sync(target_prov: str = "all"):
     cancel_requested.clear()
     cfg = load_config()
     lang = cfg.get("language", "en")
     if not cfg.get("catalog_enabled", True):
         return
 
-    active_presets = cfg.get("catalog_active_presets", ["filme", "krimi", "kochen", "doku", "satire"])
-    custom_shows = cfg.get("catalog_custom_shows", [])
-    max_eps = max(1, int(cfg.get("catalog_max_episodes_per_show", 10)))
     cat_mode = cfg.get("catalog_mode", "strm")
+    max_eps = max(1, int(cfg.get("catalog_max_episodes_per_show", 10)))
 
-    tasks = []
-    for p_key in active_presets:
-        if p_key in CATALOG_PRESETS:
-            p_data = CATALOG_PRESETS[p_key]
-            for s in p_data["shows"]:
-                tasks.append({
-                    "title": s["title"],
-                    "channel": s.get("channel", ""),
-                    "category": p_data["category"],
-                    "is_movie": p_data.get("is_movie", False)
-                })
-
-    for cs in custom_shows:
-        if isinstance(cs, str) and cs.strip():
-            tasks.append({"title": cs.strip(), "channel": "", "category": "Serien", "is_movie": False})
-        elif isinstance(cs, dict) and cs.get("title"):
-            tasks.append({
-                "title": cs["title"],
-                "channel": cs.get("channel", ""),
-                "category": cs.get("category", "Serien"),
-                "is_movie": cs.get("is_movie", False)
-            })
-
-    seen = set()
-    unique_tasks = []
-    for t_item in tasks:
-        k = (t_item["title"].lower(), t_item.get("channel", "").lower())
-        if k not in seen:
-            seen.add(k)
-            unique_tasks.append(t_item)
-
-    progress_state.update({
-        "active": True,
-        "percent": 0,
-        "current": f"Sync ({len(unique_tasks)})...",
-        "done": 0,
-        "total": len(unique_tasks),
-        "last_msg": ""
-    })
-
-    try:
-        for idx, task in enumerate(unique_tasks, start=1):
+    # 1. Mediathek Sync
+    if target_prov in ("all", "mediathek"):
+        active_presets = cfg.get("catalog_active_presets", ["filme", "krimi", "kochen", "doku", "satire"])
+        for p_key in active_presets:
             if cancel_requested.is_set():
-                progress_state["last_msg"] = t("msg_catalog_cancelled", lang)
                 break
+            if p_key in CATALOG_PRESETS:
+                p_data = CATALOG_PRESETS[p_key]
+                for s in p_data["shows"]:
+                    if cancel_requested.is_set():
+                        break
+                    try:
+                        results = query_mediathek(s["title"], channel=s.get("channel", ""), size=max_eps * 2)
+                        exact = [r for r in results if r.get("topic", "").strip().lower() == s["title"].strip().lower()]
+                        if not exact:
+                            exact = results[:max_eps]
+                        if exact:
+                            import_mediathek_items(
+                                s["title"],
+                                s.get("channel", ""),
+                                exact,
+                                mode=cat_mode,
+                                subscribe=True,
+                                category=p_data["category"],
+                                is_movie=p_data.get("is_movie", False),
+                                provider="Mediathek"
+                            )
+                    except Exception as e:
+                        print(f"[Sync Mediathek Error] {s['title']}: {e}")
 
-            s_title = task["title"]
-            s_chan = task.get("channel", "")
-            s_cat = task.get("category", "Serien")
-            s_mov = task.get("is_movie", False)
+    # 2. Internet Archive Sync
+    if target_prov in ("all", "archive"):
+        active_a = cfg.get("active_presets_archive", ["archive_noir", "archive_silent"])
+        for a_key in active_a:
+            if cancel_requested.is_set():
+                break
+            if a_key in CATALOG_PRESETS_ARCHIVE:
+                a_data = CATALOG_PRESETS_ARCHIVE[a_key]
+                try:
+                    results = query_archive_org(a_data["query"], size=max_eps)
+                    if results:
+                        import_mediathek_items(
+                            a_data["title"],
+                            "Archive.org",
+                            results,
+                            mode=cat_mode,
+                            subscribe=True,
+                            category=a_data["category"],
+                            is_movie=True,
+                            provider="Archive"
+                        )
+                except Exception as e:
+                    print(f"[Sync Archive Error] {a_data['title']}: {e}")
 
-            progress_state["current"] = f"{s_title} ({idx}/{len(unique_tasks)})"
-            try:
-                results = query_mediathek(s_title, channel=s_chan, size=max_eps * 3)
-                exact = [r for r in results if r.get("topic", "").strip().lower() == s_title.strip().lower()]
-                if not exact:
-                    exact = results[:max_eps]
-                if exact:
-                    import_mediathek_items(
-                        s_title,
-                        s_chan,
-                        exact,
-                        mode=cat_mode,
-                        subscribe=True,
-                        category=s_cat,
-                        is_movie=s_mov
-                    )
-            except Exception as e:
-                print(f"[Katalog-Sync Fehler] {s_title}: {e}")
-
-            progress_state["done"] = idx
-            progress_state["percent"] = int((idx / max(1, len(unique_tasks))) * 100)
-
-        trigger_jellyfin_refresh(cfg)
-        if not cancel_requested.is_set():
-            progress_state["last_msg"] = f"OK: {len(unique_tasks)} ({cat_mode.upper()})"
-    finally:
-        progress_state["active"] = False
+    trigger_jellyfin_refresh(cfg)
+    if not cancel_requested.is_set():
+        progress_state["last_msg"] = f"OK: Catalog sync ({cat_mode.upper()})"
+    progress_state["active"] = False
 
 
 def background_loop():
@@ -1563,13 +1671,15 @@ def api_test_jellyfin():
 
 
 @app.post("/catalog/sync")
-def route_catalog_sync():
-    threading.Thread(target=run_catalog_sync, daemon=True).start()
-    return RedirectResponse("/?tab=catalog", status_code=303)
+def route_catalog_sync(provider: str = "all", tab: str = "catalog"):
+    threading.Thread(target=run_catalog_sync, args=(provider,), daemon=True).start()
+    return RedirectResponse(f"/?tab={tab}", status_code=303)
 
 
 @app.post("/catalog/config")
 def route_catalog_config(
+    provider: str = Form("mediathek"),
+    tab: str = Form("catalog"),
     catalog_enabled: Optional[str] = Form(None),
     catalog_auto_sync: Optional[str] = Form(None),
     catalog_mode: str = Form("strm"),
@@ -1581,9 +1691,19 @@ def route_catalog_config(
     cfg["catalog_auto_sync"] = catalog_auto_sync == "on"
     cfg["catalog_mode"] = catalog_mode
     cfg["catalog_max_episodes_per_show"] = max(1, catalog_max_episodes)
-    cfg["catalog_active_presets"] = active_presets
+    if provider == "mediathek":
+        cfg["catalog_active_presets"] = active_presets
+    elif provider == "pluto":
+        cfg["active_presets_pluto"] = active_presets
+    elif provider == "archive":
+        cfg["active_presets_archive"] = active_presets
+    elif provider == "freemovies":
+        cfg["active_presets_freemovies"] = active_presets
+    elif provider == "redbull":
+        cfg["active_presets_redbull"] = active_presets
     save_config(cfg)
-    return RedirectResponse("/?tab=catalog", status_code=303)
+    threading.Thread(target=run_catalog_sync, args=(provider,), daemon=True).start()
+    return RedirectResponse(f"/?tab={tab}", status_code=303)
 
 
 @app.post("/catalog/add-custom")
@@ -1674,38 +1794,14 @@ def route_import_url(
     url: str = Form(...),
     show_name: str = Form(""),
     mode: str = Form("strm"),
-    category: str = Form("General"),
-    provider: str = Form("YouTube")
+    category: str = Form("Eigene")
 ):
     cancel_requested.clear()
     threading.Thread(
         target=import_custom_url,
-        args=(url.strip(), show_name, mode, category, provider),
+        args=(url.strip(), show_name, mode, category),
         daemon=True
     ).start()
-    return RedirectResponse("/?tab=library", status_code=303)
-
-@app.post("/import/archive")
-def route_import_archive(
-    query_text: str = Form(...),
-    category: str = Form("Classics"),
-    mode: str = Form("strm"),
-    max_items: int = Form(10)
-):
-    cancel_requested.clear()
-    def _job():
-        items = query_archive_org(query_text.strip(), size=max_items)
-        if items:
-            import_mediathek_items(
-                show_title=query_text.strip(),
-                channel="Archive.org",
-                items=items,
-                mode=mode,
-                category=category,
-                is_movie=True,
-                provider="Archive"
-            )
-    threading.Thread(target=_job, daemon=True).start()
     return RedirectResponse("/?tab=library", status_code=303)
 
 
@@ -1923,6 +2019,75 @@ def index(tab: str = "catalog", q: str = "", channel: str = ""):
             </td>
         </tr>"""
 
+
+    # --- TAB: PLUTO CARDS ---
+    active_pluto = set(cfg.get("active_presets_pluto", ["pluto_comedy", "pluto_crime"]))
+    pluto_cards_html = ""
+    for p_id, p_info in CATALOG_PRESETS_PLUTO.items():
+        is_checked = p_id in active_pluto
+        shows_list_str = ", ".join(p_info["shows"])
+        pluto_cards_html += f"""
+        <div class="preset-row">
+            <label class="preset-label">
+                <input type="checkbox" name="active_presets" value="{p_id}" {'checked' if is_checked else ''}>
+                <strong>{html.escape(p_info['title'])}</strong>
+                <span class="cat-pill">{html.escape(p_info['category'])}</span>
+            </label>
+            <div class="shows-preview">{html.escape(shows_list_str)}</div>
+        </div>
+        """
+
+    # --- TAB: ARCHIVE CARDS ---
+    active_archive = set(cfg.get("active_presets_archive", ["archive_noir", "archive_silent"]))
+    archive_cards_html = ""
+    for p_id, p_info in CATALOG_PRESETS_ARCHIVE.items():
+        is_checked = p_id in active_archive
+        shows_list_str = ", ".join(p_info["shows"])
+        archive_cards_html += f"""
+        <div class="preset-row">
+            <label class="preset-label">
+                <input type="checkbox" name="active_presets" value="{p_id}" {'checked' if is_checked else ''}>
+                <strong>{html.escape(p_info['title'])}</strong>
+                <span class="cat-pill">{html.escape(p_info['category'])}</span>
+            </label>
+            <div class="shows-preview">{html.escape(shows_list_str)}</div>
+        </div>
+        """
+
+    # --- TAB: FREEMOVIES CARDS ---
+    active_freemovies = set(cfg.get("active_presets_freemovies", ["freemovies_action"]))
+    freemovies_cards_html = ""
+    for p_id, p_info in CATALOG_PRESETS_FREEMOVIES.items():
+        is_checked = p_id in active_freemovies
+        shows_list_str = ", ".join(p_info["shows"])
+        freemovies_cards_html += f"""
+        <div class="preset-row">
+            <label class="preset-label">
+                <input type="checkbox" name="active_presets" value="{p_id}" {'checked' if is_checked else ''}>
+                <strong>{html.escape(p_info['title'])}</strong>
+                <span class="cat-pill">{html.escape(p_info['category'])}</span>
+            </label>
+            <div class="shows-preview">{html.escape(shows_list_str)}</div>
+        </div>
+        """
+
+    # --- TAB: REDBULL CARDS ---
+    active_redbull = set(cfg.get("active_presets_redbull", ["redbull_bike", "redbull_docs"]))
+    redbull_cards_html = ""
+    for p_id, p_info in CATALOG_PRESETS_REDBULL.items():
+        is_checked = p_id in active_redbull
+        shows_list_str = ", ".join(p_info["shows"])
+        redbull_cards_html += f"""
+        <div class="preset-row">
+            <label class="preset-label">
+                <input type="checkbox" name="active_presets" value="{p_id}" {'checked' if is_checked else ''}>
+                <strong>{html.escape(p_info['title'])}</strong>
+                <span class="cat-pill">{html.escape(p_info['category'])}</span>
+            </label>
+            <div class="shows-preview">{html.escape(shows_list_str)}</div>
+        </div>
+        """
+
     # --- TAB: SEARCH ---
     search_html = ""
     if tab == "search" and q.strip():
@@ -2123,7 +2288,7 @@ def index(tab: str = "catalog", q: str = "", channel: str = ""):
 <body>
   <div class="nav-bar">
     <div class="nav">
-      <a href="/?tab=catalog" class="{'active' if tab=='catalog' else ''}">{t('nav_mediathek', lang)}</a>
+      <a href="/?tab=catalog" class="{'active' if tab=='catalog' else ''}">{t('nav_catalog', lang)}</a>
       <a href="/?tab=pluto" class="{'active' if tab=='pluto' else ''}">{t('nav_pluto', lang)}</a>
       <a href="/?tab=archive" class="{'active' if tab=='archive' else ''}">{t('nav_archive', lang)}</a>
       <a href="/?tab=freemovies" class="{'active' if tab=='freemovies' else ''}">{t('nav_freemovies', lang)}</a>
@@ -2225,140 +2390,190 @@ def index(tab: str = "catalog", q: str = "", channel: str = ""):
   ''' if tab == 'catalog' else ''}
   {f'''
   <div class="card" style="margin-bottom:14px;">
-    <div>
-      <strong>Pluto TV (FAST & VOD)</strong>
-      <div class="muted">Free FAST channels and on-demand streaming (stored in /media/Pluto/).</div>
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+      <div>
+        <strong>Pluto TV Catalog</strong>
+        <div class="muted" style="font-size:0.85rem;">Curated FAST channels & On-Demand series for Jellyfin (stored in /media/Pluto/).</div>
+      </div>
+      <form method="post" action="/catalog/sync?provider=pluto&tab=pluto">
+        <button type="submit" class="btn-sync">{t('btn_sync_now', lang)}</button>
+      </form>
     </div>
   </div>
 
-  <div class="card">
-    <h4 style="margin:0 0 10px 0;">Import Pluto TV (FAST & VOD)</h4>
-    <form method="post" action="/import/url" class="form-grid">
-      <input type="hidden" name="provider" value="Pluto">
-      <label>URL
-        <input type="url" name="url" placeholder="https://..." required>
-      </label>
-      <label>Title (optional)
-        <input type="text" name="show_name" placeholder="Leave empty for auto-detection">
-      </label>
-      <label>Category
-        <select name="category">
-          <option value="Comedy">Comedy</option><option value="SciFi">SciFi</option><option value="Dokus">Dokus</option><option value="Series">Series</option><option value="Movies">Movies</option>
-        </select>
-      </label>
-      <label>Mode
-        <select name="mode">
-          <option value="strm">STRM (0 MB Stream)</option>
-          <option value="mp4">MP4 Download</option>
-        </select>
-      </label>
-      <button type="submit" class="btn">Import</button>
-    </form>
-  </div>
+  <form method="post" action="/catalog/config">
+    <input type="hidden" name="provider" value="pluto">
+    <input type="hidden" name="tab" value="pluto">
+    <div class="card" style="margin-bottom:14px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+        <div style="display:flex; gap:14px; align-items:center; flex-wrap:wrap;">
+          <label class="chk">
+            <input type="checkbox" name="catalog_enabled" {'checked' if cfg.get('catalog_enabled', True) else ''}> {t('chk_active', lang)}
+          </label>
+        </div>
+        <div class="inline-form">
+          <label style="font-size:0.85rem;">{t('label_import_type', lang)}
+            <select name="catalog_mode">
+              <option value="strm" {'selected' if current_cat_mode=='strm' else ''}>{t('opt_strm', lang)}</option>
+              <option value="mp4" {'selected' if current_cat_mode=='mp4' else ''}>{t('opt_mp4', lang)}</option>
+            </select>
+          </label>
+          <label style="font-size:0.85rem;">{t('label_max_episodes', lang)}
+            <input type="number" name="catalog_max_episodes" value="{max_eps}" min="1" max="50" style="width:55px;">
+          </label>
+          <button type="submit" class="btn">{t('btn_save', lang)}</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="padding:4px 0; margin-bottom:16px;">
+      {pluto_cards_html}
+    </div>
+    <div style="text-align:right; margin-bottom:20px;">
+      <button type="submit" class="btn">{t('btn_save_selection', lang)}</button>
+    </div>
+  </form>
   ''' if tab == 'pluto' else ''}
 
   {f'''
   <div class="card" style="margin-bottom:14px;">
-    <div>
-      <strong>Internet Archive (archive.org)</strong>
-      <div class="muted">Public domain feature films, vintage cinema & documentaries (stored in /media/Archive/).</div>
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+      <div>
+        <strong>Internet Archive Catalog</strong>
+        <div class="muted" style="font-size:0.85rem;">Public domain feature films, vintage cinema & historical archives (stored in /media/Archive/).</div>
+      </div>
+      <form method="post" action="/catalog/sync?provider=archive&tab=archive">
+        <button type="submit" class="btn-sync">{t('btn_sync_now', lang)}</button>
+      </form>
     </div>
   </div>
 
-  <div class="card">
-    <h4 style="margin:0 0 10px 0;">Search & Import from Archive.org</h4>
-    <form method="post" action="/import/archive" class="form-grid">
-      <label>Search Title or Keyword
-        <input type="text" name="query_text" placeholder="e.g. Charlie Chaplin, Metropolis, Buster Keaton..." required>
-      </label>
-      <label>Category
-        <select name="category">
-          <option value="Classics">Classic Movies</option>
-          <option value="SilentEra">Silent Era</option>
-          <option value="SciFi">Vintage Sci-Fi</option>
-          <option value="Documentaries">Historical Documentaries</option>
-        </select>
-      </label>
-      <label>Import Mode
-        <select name="mode">
-          <option value="strm">STRM (0 MB Stream)</option>
-          <option value="mp4">MP4 Download</option>
-        </select>
-      </label>
-      <label>Max. Items
-        <input type="number" name="max_items" value="10" min="1" max="50" style="width:60px;">
-      </label>
-      <button type="submit" class="btn">Search & Import to Archive</button>
-    </form>
-  </div>
+  <form method="post" action="/catalog/config">
+    <input type="hidden" name="provider" value="archive">
+    <input type="hidden" name="tab" value="archive">
+    <div class="card" style="margin-bottom:14px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+        <div style="display:flex; gap:14px; align-items:center; flex-wrap:wrap;">
+          <label class="chk">
+            <input type="checkbox" name="catalog_enabled" {'checked' if cfg.get('catalog_enabled', True) else ''}> {t('chk_active', lang)}
+          </label>
+        </div>
+        <div class="inline-form">
+          <label style="font-size:0.85rem;">{t('label_import_type', lang)}
+            <select name="catalog_mode">
+              <option value="strm" {'selected' if current_cat_mode=='strm' else ''}>{t('opt_strm', lang)}</option>
+              <option value="mp4" {'selected' if current_cat_mode=='mp4' else ''}>{t('opt_mp4', lang)}</option>
+            </select>
+          </label>
+          <label style="font-size:0.85rem;">{t('label_max_episodes', lang)}
+            <input type="number" name="catalog_max_episodes" value="{max_eps}" min="1" max="50" style="width:55px;">
+          </label>
+          <button type="submit" class="btn">{t('btn_save', lang)}</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="padding:4px 0; margin-bottom:16px;">
+      {archive_cards_html}
+    </div>
+    <div style="text-align:right; margin-bottom:20px;">
+      <button type="submit" class="btn">{t('btn_save_selection', lang)}</button>
+    </div>
+  </form>
   ''' if tab == 'archive' else ''}
 
   {f'''
   <div class="card" style="margin-bottom:14px;">
-    <div>
-      <strong>Free Legal Movies</strong>
-      <div class="muted">Licensed full-length feature films (stored in /media/FreeMovies/).</div>
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+      <div>
+        <strong>Free Legal Movies Catalog</strong>
+        <div class="muted" style="font-size:0.85rem;">Licensed full-length feature films for your local library (stored in /media/FreeMovies/).</div>
+      </div>
+      <form method="post" action="/catalog/sync?provider=freemovies&tab=freemovies">
+        <button type="submit" class="btn-sync">{t('btn_sync_now', lang)}</button>
+      </form>
     </div>
   </div>
 
-  <div class="card">
-    <h4 style="margin:0 0 10px 0;">Import Free Legal Movies</h4>
-    <form method="post" action="/import/url" class="form-grid">
-      <input type="hidden" name="provider" value="FreeMovies">
-      <label>URL
-        <input type="url" name="url" placeholder="https://..." required>
-      </label>
-      <label>Title (optional)
-        <input type="text" name="show_name" placeholder="Leave empty for auto-detection">
-      </label>
-      <label>Category
-        <select name="category">
-          <option value="Action">Action</option><option value="SciFi">SciFi</option><option value="Arthouse">Arthouse</option><option value="Comedy">Comedy</option><option value="Documentaries">Documentaries</option>
-        </select>
-      </label>
-      <label>Mode
-        <select name="mode">
-          <option value="strm">STRM (0 MB Stream)</option>
-          <option value="mp4">MP4 Download</option>
-        </select>
-      </label>
-      <button type="submit" class="btn">Import</button>
-    </form>
-  </div>
+  <form method="post" action="/catalog/config">
+    <input type="hidden" name="provider" value="freemovies">
+    <input type="hidden" name="tab" value="freemovies">
+    <div class="card" style="margin-bottom:14px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+        <div style="display:flex; gap:14px; align-items:center; flex-wrap:wrap;">
+          <label class="chk">
+            <input type="checkbox" name="catalog_enabled" {'checked' if cfg.get('catalog_enabled', True) else ''}> {t('chk_active', lang)}
+          </label>
+        </div>
+        <div class="inline-form">
+          <label style="font-size:0.85rem;">{t('label_import_type', lang)}
+            <select name="catalog_mode">
+              <option value="strm" {'selected' if current_cat_mode=='strm' else ''}>{t('opt_strm', lang)}</option>
+              <option value="mp4" {'selected' if current_cat_mode=='mp4' else ''}>{t('opt_mp4', lang)}</option>
+            </select>
+          </label>
+          <label style="font-size:0.85rem;">{t('label_max_episodes', lang)}
+            <input type="number" name="catalog_max_episodes" value="{max_eps}" min="1" max="50" style="width:55px;">
+          </label>
+          <button type="submit" class="btn">{t('btn_save', lang)}</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="padding:4px 0; margin-bottom:16px;">
+      {freemovies_cards_html}
+    </div>
+    <div style="text-align:right; margin-bottom:20px;">
+      <button type="submit" class="btn">{t('btn_save_selection', lang)}</button>
+    </div>
+  </form>
   ''' if tab == 'freemovies' else ''}
 
   {f'''
   <div class="card" style="margin-bottom:14px;">
-    <div>
-      <strong>Red Bull TV</strong>
-      <div class="muted">Extreme sports, outdoor adventures, nature and culture documentaries (stored in /media/RedBullTV/).</div>
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+      <div>
+        <strong>Red Bull TV Catalog</strong>
+        <div class="muted" style="font-size:0.85rem;">Extreme sports, outdoor adventures, nature & culture documentaries (stored in /media/RedBullTV/).</div>
+      </div>
+      <form method="post" action="/catalog/sync?provider=redbull&tab=redbull">
+        <button type="submit" class="btn-sync">{t('btn_sync_now', lang)}</button>
+      </form>
     </div>
   </div>
 
-  <div class="card">
-    <h4 style="margin:0 0 10px 0;">Import Red Bull TV</h4>
-    <form method="post" action="/import/url" class="form-grid">
-      <input type="hidden" name="provider" value="RedBullTV">
-      <label>URL
-        <input type="url" name="url" placeholder="https://..." required>
-      </label>
-      <label>Title (optional)
-        <input type="text" name="show_name" placeholder="Leave empty for auto-detection">
-      </label>
-      <label>Category
-        <select name="category">
-          <option value="Bike">Bike</option><option value="Motorsport">Motorsport</option><option value="SnowSurf">SnowSurf</option><option value="Documentaries">Documentaries</option><option value="Adventure">Adventure</option>
-        </select>
-      </label>
-      <label>Mode
-        <select name="mode">
-          <option value="strm">STRM (0 MB Stream)</option>
-          <option value="mp4">MP4 Download</option>
-        </select>
-      </label>
-      <button type="submit" class="btn">Import</button>
-    </form>
-  </div>
+  <form method="post" action="/catalog/config">
+    <input type="hidden" name="provider" value="redbull">
+    <input type="hidden" name="tab" value="redbull">
+    <div class="card" style="margin-bottom:14px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+        <div style="display:flex; gap:14px; align-items:center; flex-wrap:wrap;">
+          <label class="chk">
+            <input type="checkbox" name="catalog_enabled" {'checked' if cfg.get('catalog_enabled', True) else ''}> {t('chk_active', lang)}
+          </label>
+        </div>
+        <div class="inline-form">
+          <label style="font-size:0.85rem;">{t('label_import_type', lang)}
+            <select name="catalog_mode">
+              <option value="strm" {'selected' if current_cat_mode=='strm' else ''}>{t('opt_strm', lang)}</option>
+              <option value="mp4" {'selected' if current_cat_mode=='mp4' else ''}>{t('opt_mp4', lang)}</option>
+            </select>
+          </label>
+          <label style="font-size:0.85rem;">{t('label_max_episodes', lang)}
+            <input type="number" name="catalog_max_episodes" value="{max_eps}" min="1" max="50" style="width:55px;">
+          </label>
+          <button type="submit" class="btn">{t('btn_save', lang)}</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="padding:4px 0; margin-bottom:16px;">
+      {redbull_cards_html}
+    </div>
+    <div style="text-align:right; margin-bottom:20px;">
+      <button type="submit" class="btn">{t('btn_save_selection', lang)}</button>
+    </div>
+  </form>
   ''' if tab == 'redbull' else ''}
 
 
