@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <title>Mediathek-STRM</title>
+</head>
+<body>
+    <div id="MediathekStrmPage" data-role="page" class="page type-interior pluginConfigurationPage">
+        <div data-role="content">
+            <div class="content-primary">
+                <form id="MediathekStrmForm" style="margin-bottom: 16px; display: flex; gap: 10px; align-items: flex-end;">
+                    <div class="inputContainer" style="flex: 1; margin: 0;">
+                        <label class="inputLabel inputLabelUnfocused" for="ServiceUrl">Mediathek-STRM Container URL</label>
+                        <input id="ServiceUrl" name="ServiceUrl" type="text" is="emby-input" />
+                    </div>
+                    <button is="emby-button" type="submit" class="raised button-submit"><span>Speichern</span></button>
+                </form>
+                <iframe id="MediathekFrame" style="width: 100%; height: 78vh; border: 1px solid #333; border-radius: 6px;"></iframe>
+            </div>
+        </div>
+        <script type="text/javascript">
+            const pluginId = "a4f8b2c1-7d3e-4b9a-8f12-3c9e5d1a6b01";
+
+            document.querySelector('#MediathekStrmPage').addEventListener('pageshow', function () {
+                ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+                    const url = config.ServiceUrl || 'http://DEINE_OMV_IP:8082';
+                    document.querySelector('#ServiceUrl').value = url;
+                    document.querySelector('#MediathekFrame').src = url;
+                });
+            });
+
+            document.querySelector('#MediathekStrmForm').addEventListener('submit', function (e) {
+                e.preventDefault();
+                ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+                    config.ServiceUrl = document.querySelector('#ServiceUrl').value.trim();
+                    ApiClient.updatePluginConfiguration(pluginId, config).then(function () {
+                        document.querySelector('#MediathekFrame').src = config.ServiceUrl;
+                        Dashboard.processPluginConfigurationUpdateResult();
+                    });
+                });
+            });
+        </script>
+    </div>
+</body>
+</html>

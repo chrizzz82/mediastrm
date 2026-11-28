@@ -1,0 +1,15 @@
+services:
+  mediathek-strm:
+    build: .
+    container_name: mediathek-strm
+    user: "1000:100"
+    ports:
+      - "8082:8082"
+    volumes:
+      # Medienbibliothek fuer Jellyfin
+      - /srv/dev-disk-by-uuid-DEINE-UUID/Media/Mediathek:/media
+      # Persistente Konfiguration, SQLite & Cache
+      - /srv/dev-disk-by-uuid-DEINE-UUID/AppData/mediathek-strm:/data
+    environment:
+      - TZ=Europe/Berlin
+    restart: unless-stopped
