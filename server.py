@@ -4,6 +4,7 @@ import json
 import time
 import html
 import shutil
+import uuid
 import threading
 import subprocess
 from datetime import datetime
@@ -445,31 +446,151 @@ CATALOG_PRESETS_PLUTO = {
         "title": "Comedy & Cartoons",
         "category": "Comedy",
         "is_movie": False,
-        "shows": ["South Park", "Stromberg", "Comedy Central Classics"]
+        "shows": [
+            "South Park",
+            "Stromberg",
+            "Comedy Central Classics"
+        ]
+    },
+    "pluto_sitcom": {
+        "title": "Sitcoms & TV Classics",
+        "category": "Comedy",
+        "is_movie": False,
+        "shows": [
+            "Kult Sitcoms",
+            "Kult Serien",
+            "Retro Comedy"
+        ]
     },
     "pluto_scifi": {
         "title": "Sci-Fi & Cult Classics",
         "category": "SciFi",
         "is_movie": False,
-        "shows": ["Star Trek", "Andromeda", "Doctor Who Classics"]
+        "shows": [
+            "Star Trek",
+            "Andromeda",
+            "Doctor Who Classics"
+        ]
     },
-    "pluto_mystery": {
+    "pluto_crime": {
         "title": "Mystery & Investigation",
-        "category": "Mystery",
+        "category": "Crime",
         "is_movie": False,
-        "shows": ["Medical Detectives", "Forensic Files", "Cold Case Stories"]
+        "shows": [
+            "Medical Detectives",
+            "Forensic Files",
+            "Cold Case Stories"
+        ]
+    },
+    "pluto_truecrime": {
+        "title": "True Crime & Profiling",
+        "category": "Crime",
+        "is_movie": False,
+        "shows": [
+            "The FBI Files",
+            "True Crime Deutschland",
+            "Auf den Spuren des Verbrechens"
+        ]
     },
     "pluto_docs": {
-        "title": "Documentaries & Reality",
+        "title": "Documentaries & Nature",
         "category": "Dokus",
         "is_movie": False,
-        "shows": ["Top Gear", "Ice Road Truckers", "Nature Specials"]
+        "shows": [
+            "Nature Specials",
+            "Pluto TV Doku",
+            "Tierwelt Doku"
+        ]
     },
-    "pluto_movies": {
-        "title": "Feature Films & Cinema",
+    "pluto_cars": {
+        "title": "Cars, Motoring & Trucks",
+        "category": "Dokus",
+        "is_movie": False,
+        "shows": [
+            "Top Gear",
+            "Ice Road Truckers",
+            "Motorvision"
+        ]
+    },
+    "pluto_movies_action": {
+        "title": "Action Cinema & Thrillers",
         "category": "Movies",
         "is_movie": True,
-        "shows": ["Action Cinema", "Thriller Specials", "Classic Cinema"]
+        "shows": [
+            "Action Cinema",
+            "Thriller Specials",
+            "Martial Arts Cinema"
+        ]
+    },
+    "pluto_movies_classics": {
+        "title": "Classic & Cult Movies",
+        "category": "Movies",
+        "is_movie": True,
+        "shows": [
+            "Classic Cinema",
+            "Kultfilme",
+            "Retro Movies"
+        ]
+    },
+    "pluto_western": {
+        "title": "Western & Frontier",
+        "category": "Western",
+        "is_movie": False,
+        "shows": [
+            "Pluto TV Western",
+            "Western Legenden",
+            "Bonanza Classics"
+        ]
+    },
+    "pluto_anime": {
+        "title": "Anime & Manga",
+        "category": "Anime",
+        "is_movie": False,
+        "shows": [
+            "Anime Allstars",
+            "Yu-Gi-Oh!",
+            "Inuyasha & Classic Anime"
+        ]
+    },
+    "pluto_kids": {
+        "title": "Kids, Cartoons & Family",
+        "category": "Kinder",
+        "is_movie": False,
+        "shows": [
+            "SpongeBob Schwammkopf",
+            "Teenage Mutant Ninja Turtles",
+            "Nick Jr. Familie"
+        ]
+    },
+    "pluto_reality": {
+        "title": "Reality TV & Lifestyle",
+        "category": "Reality",
+        "is_movie": False,
+        "shows": [
+            "Catfish Classics",
+            "Jersey Shore Stories",
+            "Cooking & Food Show"
+        ]
+    },
+    "pluto_music": {
+        "title": "Music & MTV Vibes",
+        "category": "Musik",
+        "is_movie": False,
+        "shows": [
+            "MTV Unplugged",
+            "MTV Music Hits",
+            "Yo! MTV Raps"
+        ]
+    },
+    "pluto_gaming": {
+        "title": "Gaming & Tech Highlights",
+        "category": "Gaming",
+        "is_movie": False,
+        "shows": [
+            "IGN Gaming",
+            "World Poker Tour",
+            "Esports Specials"
+        ]
     }
 }
 
@@ -571,7 +692,7 @@ DEFAULT_CONFIG = {
     "sync_interval_hours": 12,
     "catalog_enabled": True,
     "catalog_active_presets": ["filme", "krimi", "kochen", "doku", "satire"],
-    "active_presets_pluto": ["pluto_comedy", "pluto_scifi"],
+    "active_presets_pluto": ["pluto_comedy", "pluto_sitcom", "pluto_scifi", "pluto_crime", "pluto_truecrime", "pluto_docs", "pluto_cars", "pluto_movies_action", "pluto_movies_classics", "pluto_western", "pluto_anime", "pluto_kids", "pluto_reality", "pluto_music", "pluto_gaming"],
     "active_presets_archive": ["archive_noir", "archive_silent"],
     "active_presets_freemovies": ["freemovies_action"],
     "active_presets_redbull": ["redbull_bike", "redbull_docs"],
@@ -1105,11 +1226,11 @@ def import_mediathek_items(
 
                 if actual_mode == "strm":
                     strm_file = base_path.with_suffix(".strm")
-                    if cfg.get("use_proxy_in_strm", True):
+                    if provider == "Pluto" or not cfg.get("use_proxy_in_strm", True):
+                        strm_file.write_text(stream_url + "\n", encoding="utf-8")
+                    else:
                         proxy_url = f"{cfg.get('base_url', '').rstrip('/')}/play/{entry_id}"
                         strm_file.write_text(proxy_url + "\n", encoding="utf-8")
-                    else:
-                        strm_file.write_text(stream_url + "\n", encoding="utf-8")
                     media_file = strm_file
 
                 write_movie_nfo(
@@ -1414,29 +1535,35 @@ def resolve_stream_url(entry: dict) -> Optional[str]:
     if cached and cached.get("expires", 0) > now:
         return cached["url"]
 
-    direct = entry.get("direct_url")
-    if direct and direct.startswith("http"):
+    direct = entry.get("direct_url") or ""
+    page = entry.get("page_url") or ""
+
+    # Direct playable media file (MP4, HLS m3u8, direct CDN stream)
+    is_direct_media = direct.startswith("http") and (
+        ".m3u8" in direct.lower() or
+        ".mp4" in direct.lower() or
+        "mediathekviewweb" in direct.lower() or
+        "daserste" in direct.lower() or
+        "zdf.de" in direct.lower() or
+        "arte.tv" in direct.lower() or
+        "archive.org/download/" in direct.lower()
+    ) and not ("pluto.tv" in direct.lower() or "youtube.com" in direct.lower() or "youtu.be" in direct.lower() or "redbull.com" in direct.lower())
+
+    if is_direct_media:
+        return direct
+
+    # Web portal stream (Pluto TV, YouTube, Red Bull TV) -> resolve with yt-dlp
+    target_url = page if (page and page.startswith("http")) else direct
+    if target_url and target_url.startswith("http"):
         try:
-            head = requests.head(direct, timeout=5, allow_redirects=True, headers={"User-Agent": USER_AGENT})
-            if head.status_code in (200, 302, 206):
-                stream_cache[entry_id] = {"url": direct, "expires": now + 7200}
-                return direct
-        except Exception:
-            pass
-
-    page = entry.get("page_url")
-    if not page:
-        return direct or None
-
-    try:
-        cmd = ["yt-dlp", "-g", "-f", "best[ext=mp4]/best", page]
-        res = run_tracked_cmd(cmd, timeout=20)
-        lines = [ln.strip() for ln in res.stdout.splitlines() if ln.strip().startswith("http")]
-        if lines:
-            stream_cache[entry_id] = {"url": lines[0], "expires": now + 1800}
-            return lines[0]
-    except Exception as e:
-        print(f"[Resolve] {entry_id}: {e}")
+            cmd = ["yt-dlp", "-g", "--no-warnings", target_url]
+            res = run_tracked_cmd(cmd, timeout=30)
+            lines = [ln.strip() for ln in res.stdout.splitlines() if ln.strip().startswith("http")]
+            if lines:
+                stream_cache[entry_id] = {"url": lines[0], "expires": now + 3600}
+                return lines[0]
+        except Exception as e:
+            print(f"[Resolve Stream Error] {entry_id}: {e}")
 
     return direct or None
 
@@ -1657,7 +1784,7 @@ def run_catalog_sync(target_prov: str = "all"):
 
     # 3. Pluto TV Sync
     if target_prov in ("all", "pluto"):
-        active_p = cfg.get("active_presets_pluto", ["pluto_comedy", "pluto_crime"])
+        active_p = cfg.get("active_presets_pluto", list(CATALOG_PRESETS_PLUTO.keys()))
         for p_key in active_p:
             if cancel_requested.is_set():
                 break
@@ -2091,8 +2218,13 @@ def delete_sub(sub_id: str):
 
 
 @app.get("/", response_class=HTMLResponse)
-def index(tab: str = "catalog", q: str = "", channel: str = ""):
+def index(request: Request, tab: str = "catalog", q: str = "", channel: str = ""):
     cfg = load_config()
+    if "DEINE_OMV_IP" in cfg.get("base_url", ""):
+        detected = str(request.base_url).rstrip("/")
+        if "127.0.0.1" not in detected and "localhost" not in detected:
+            cfg["base_url"] = detected
+            save_config(cfg)
     lang = cfg.get("language", "en")
     state = load_state()
     entries = list(state.get("entries", {}).values())
@@ -2176,7 +2308,7 @@ def index(tab: str = "catalog", q: str = "", channel: str = ""):
 
 
     # --- TAB: PLUTO CARDS ---
-    active_pluto = set(cfg.get("active_presets_pluto", ["pluto_comedy", "pluto_crime"]))
+    active_pluto = set(cfg.get("active_presets_pluto", list(CATALOG_PRESETS_PLUTO.keys())))
     pluto_cards_html = ""
     for p_id, p_info in CATALOG_PRESETS_PLUTO.items():
         is_checked = p_id in active_pluto
