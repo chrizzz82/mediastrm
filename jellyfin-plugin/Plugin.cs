@@ -9,7 +9,7 @@ namespace MediathekStrm
 {
     public class PluginConfiguration : BasePluginConfiguration
     {
-        public string ServiceUrl { get; set; } = "http://DEINE_OMV_IP:8082";
+        public string ServiceUrl { get; set; } = "http://192.168.178.200:8082";
     }
 
     public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
@@ -20,7 +20,10 @@ namespace MediathekStrm
         public Plugin(IApplicationPaths applicationPaths, IXmlSerializer xmlSerializer)
             : base(applicationPaths, xmlSerializer)
         {
+            Instance = this;
         }
+
+        public static Plugin Instance { get; private set; }
 
         public IEnumerable<PluginPageInfo> GetPages()
         {
