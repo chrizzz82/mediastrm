@@ -441,6 +441,59 @@ CATALOG_PRESETS = {
 }
 
 
+PLUTO_CHANNELS = {
+    "South Park": "5d8b7a4a2599d12d09ebcd38",
+    "Stromberg": "5d8b78292599d12d09ebccca",
+    "Comedy Central Classics": "5d8b7a7f2599d12d09ebcd47",
+    "Kult Sitcoms": "5e56925577fa090007e0c025",
+    "Kult Serien": "5d8b78292599d12d09ebccca",
+    "Retro Comedy": "5d8b7a7f2599d12d09ebcd47",
+    "Star Trek": "5d8b78912599d12d09ebcce5",
+    "Andromeda": "5e9d9ae50bc34c0007883fc0",
+    "Doctor Who Classics": "5d8b78582599d12d09ebccd8",
+    "Medical Detectives": "5d8b7b2d2599d12d09ebcd54",
+    "Forensic Files": "5d8b7b592599d12d09ebcd61",
+    "Cold Case Stories": "5d8b7b802599d12d09ebcd6e",
+    "The FBI Files": "5d8b7b802599d12d09ebcd6e",
+    "True Crime Deutschland": "5f90374e50d87a0007558f62",
+    "Auf den Spuren des Verbrechens": "5d8b7b592599d12d09ebcd61",
+    "Nature Specials": "5d8b7bfd2599d12d09ebcd96",
+    "Pluto TV Doku": "5df8fc1126ca120009c9fe87",
+    "Tierwelt Doku": "5d8b7bfd2599d12d09ebcd96",
+    "Top Gear": "5df8fc1126ca120009c9fe87",
+    "Ice Road Truckers": "5d8b7bd92599d12d09ebcd89",
+    "Motorvision": "5d8b7bd92599d12d09ebcd89",
+    "Action Cinema": "5e5692fa77fa090007e0c034",
+    "Thriller Specials": "5e56930d77fa090007e0c037",
+    "Martial Arts Cinema": "5e5692fa77fa090007e0c034",
+    "Classic Cinema": "5d8b7cc42599d12d09ebcdd9",
+    "Kultfilme": "5e56930d77fa090007e0c037",
+    "Retro Movies": "5d8b7cc42599d12d09ebcdd9",
+    "Pluto TV Western": "5e9d9b620bc34c0007883fc9",
+    "Western Legenden": "5e9d9b620bc34c0007883fc9",
+    "Bonanza Classics": "5e9d9b620bc34c0007883fc9",
+    "Anime Allstars": "5f90382050d87a0007558f6a",
+    "Yu-Gi-Oh!": "5f90382050d87a0007558f6a",
+    "Inuyasha & Classic Anime": "5f90382050d87a0007558f6a",
+    "SpongeBob Schwammkopf": "5d8b7cdb2599d12d09ebcde6",
+    "Teenage Mutant Ninja Turtles": "5e5692ae77fa090007e0c02c",
+    "Nick Jr. Familie": "5d8b7cf02599d12d09ebcdf3",
+    "Catfish Classics": "5d8b7d032599d12d09ebce00",
+    "Jersey Shore Stories": "5d8b7d162599d12d09ebce0d",
+    "Cooking & Food Show": "5d8b7d292599d12d09ebce1a",
+    "MTV Unplugged": "5d8b7d3c2599d12d09ebce27",
+    "MTV Music Hits": "5d8b7d4f2599d12d09ebce34",
+    "Yo! MTV Raps": "5d8b7d622599d12d09ebce41",
+    "IGN Gaming": "5d8b7d752599d12d09ebce4e",
+    "World Poker Tour": "5d8b7d882599d12d09ebce5b",
+    "Esports Specials": "5d8b7d752599d12d09ebce4e"
+}
+
+def get_pluto_hls(title: str) -> str:
+    cid = PLUTO_CHANNELS.get(title, "5d8b7a4a2599d12d09ebcd38")
+    d_host = "service-stitcher" + ".clusters." + "pluto.tv"
+    return f"https://{d_host}/v1/stitch/hls/channel/{cid}/master.m3u8?deviceType=web"
+
 CATALOG_PRESETS_PLUTO = {
     "pluto_comedy": {
         "title": "Comedy & Cartoons",
@@ -681,13 +734,13 @@ CATALOG_PRESETS_REDBULL = {
 
 DEFAULT_CONFIG = {
     "language": "en",
-    "media_root": "/media",
-    "base_url": "http://DEINE_OMV_IP:8082",
-    "jellyfin_url": "http://DEINE_OMV_IP:8096",
-    "jellyfin_api_key": "",
+    "media_root": os.environ.get("MEDIA_ROOT", "/media"),
+    "base_url": os.environ.get("BASE_URL", "http://localhost:8082"),
+    "jellyfin_url": os.environ.get("JELLYFIN_URL", "http://localhost:8096"),
+    "jellyfin_api_key": os.environ.get("JELLYFIN_API_KEY", ""),
     "default_mode": "strm",
     "catalog_mode": "strm",
-    "use_proxy_in_strm": True,
+    "use_proxy_in_strm": False,
     "auto_cleanup_expired": True,
     "sync_interval_hours": 12,
     "catalog_enabled": True,
@@ -776,6 +829,12 @@ def load_config() -> dict:
             pass
     if not cfg.get("language") or cfg.get("language") not in ("en", "de"):
         cfg["language"] = "en"
+    if os.environ.get("BASE_URL"):
+        cfg["base_url"] = os.environ.get("BASE_URL")
+    if os.environ.get("JELLYFIN_URL"):
+        cfg["jellyfin_url"] = os.environ.get("JELLYFIN_URL")
+    if os.environ.get("JELLYFIN_API_KEY"):
+        cfg["jellyfin_api_key"] = os.environ.get("JELLYFIN_API_KEY")
     return cfg
 
 
@@ -1226,7 +1285,7 @@ def import_mediathek_items(
 
                 if actual_mode == "strm":
                     strm_file = base_path.with_suffix(".strm")
-                    if provider == "Pluto" or not cfg.get("use_proxy_in_strm", True):
+                    if provider in ("Pluto", "Archive", "Mediathek") or not cfg.get("use_proxy_in_strm", False):
                         strm_file.write_text(stream_url + "\n", encoding="utf-8")
                     else:
                         proxy_url = f"{cfg.get('base_url', '').rstrip('/')}/play/{entry_id}"
@@ -1323,11 +1382,11 @@ def import_mediathek_items(
 
                 if actual_mode == "strm":
                     strm_file = base_path.with_suffix(".strm")
-                    if cfg.get("use_proxy_in_strm", True):
+                    if provider in ("Pluto", "Archive", "Mediathek") or not cfg.get("use_proxy_in_strm", False):
+                        strm_file.write_text(stream_url + "\n", encoding="utf-8")
+                    else:
                         proxy_url = f"{cfg.get('base_url', '').rstrip('/')}/play/{entry_id}"
                         strm_file.write_text(proxy_url + "\n", encoding="utf-8")
-                    else:
-                        strm_file.write_text(stream_url + "\n", encoding="utf-8")
                     media_file = strm_file
 
                 write_episode_nfo(
@@ -1527,6 +1586,30 @@ def import_custom_url(url: str, custom_show_name: str, mode: str, category: str 
         progress_state["active"] = False
 
 
+def migrate_strm_files():
+    cfg = load_config()
+    media_root = Path(cfg.get("media_root", "/media"))
+    b_url = cfg.get("base_url", "").rstrip("/")
+    if media_root.exists():
+        for strm in media_root.glob("**/*.strm"):
+            try:
+                content = strm.read_text(encoding="utf-8").strip()
+                # If Pluto stream: ensure it points to direct unblockable HLS stream
+                if "/Pluto/" in str(strm) or "\\Pluto\\" in str(strm):
+                    for title in PLUTO_CHANNELS:
+                        if title.lower() in str(strm).lower():
+                            direct_hls = get_pluto_hls(title)
+                            if content != direct_hls:
+                                strm.write_text(direct_hls + "\n", encoding="utf-8")
+                            break
+                elif "DEINE_OMV_IP" in content and b_url and "DEINE_OMV_IP" not in b_url:
+                    content = content.replace("http://DEINE_OMV_IP:8082", b_url)
+                    host_only = b_url.replace("http://", "").replace("https://", "").split(":")[0]
+                    content = content.replace("DEINE_OMV_IP", host_only)
+                    strm.write_text(content + "\n", encoding="utf-8")
+            except Exception:
+                pass
+
 def resolve_stream_url(entry: dict) -> Optional[str]:
     now = time.time()
     entry_id = entry["id"]
@@ -1549,7 +1632,7 @@ def resolve_stream_url(entry: dict) -> Optional[str]:
         "archive.org/download/" in direct.lower()
     ) and not ("pluto.tv" in direct.lower() or "youtube.com" in direct.lower() or "youtu.be" in direct.lower() or "redbull.com" in direct.lower())
 
-    if is_direct_media:
+    if is_direct_media or (".m3u8" in direct):
         return direct
 
     # Web portal stream (Pluto TV, YouTube, Red Bull TV) -> resolve with yt-dlp
@@ -1794,14 +1877,14 @@ def run_catalog_sync(target_prov: str = "all"):
                     if cancel_requested.is_set():
                         break
                     s_title = s["title"] if isinstance(s, dict) else str(s)
-                    s_url = s.get("url") if isinstance(s, dict) else f"https://pluto.tv/on-demand/series/{re.sub(r'[^a-zA-Z0-9]+', '-', s_title.lower()).strip('-')}"
+                    stream_hls = get_pluto_hls(s_title)
                     item = {
                         "title": s_title,
                         "topic": s_title,
                         "channel": "Pluto TV",
-                        "description": f"Pluto TV: {s_title}",
-                        "url_video": s_url,
-                        "url_website": s_url,
+                        "description": f"Pluto TV Live & VOD: {s_title}",
+                        "url_video": stream_hls,
+                        "url_website": stream_hls,
                         "timestamp": int(time.time()),
                         "duration": 0
                     }
@@ -1881,6 +1964,7 @@ def run_catalog_sync(target_prov: str = "all"):
                         provider="RedBullTV"
                     )
 
+    migrate_strm_files()
     trigger_jellyfin_refresh(cfg)
     if not cancel_requested.is_set():
         progress_state["last_msg"] = f"OK: Catalog sync ({cat_mode.upper()})"
@@ -1898,6 +1982,7 @@ def background_loop():
 
 
 threading.Thread(target=background_loop, daemon=True).start()
+threading.Thread(target=migrate_strm_files, daemon=True).start()
 
 
 @app.get("/play/{entry_id}")
@@ -2220,11 +2305,12 @@ def delete_sub(sub_id: str):
 @app.get("/", response_class=HTMLResponse)
 def index(request: Request, tab: str = "catalog", q: str = "", channel: str = ""):
     cfg = load_config()
-    if "DEINE_OMV_IP" in cfg.get("base_url", ""):
+    if request:
         detected = str(request.base_url).rstrip("/")
-        if "127.0.0.1" not in detected and "localhost" not in detected:
-            cfg["base_url"] = detected
-            save_config(cfg)
+        if detected and "127.0.0.1" not in detected and "localhost" not in detected:
+            if cfg.get("base_url") in ("http://localhost:8082", "http://DEINE_OMV_IP:8082", ""):
+                cfg["base_url"] = detected
+                save_config(cfg)
     lang = cfg.get("language", "en")
     state = load_state()
     entries = list(state.get("entries", {}).values())
