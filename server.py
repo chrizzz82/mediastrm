@@ -219,22 +219,62 @@ def download_subtitle(url: str, base_file: Path):
         pass
 
 
-def fetch_thumbnail(source_url: str, thumb_path: Path):
-    if thumb_path.exists() or not source_url:
-        return
-    try:
-        cmd = [
-            "yt-dlp",
-            "--skip-download",
-            "--write-thumbnail",
-            "--convert-thumbnails", "jpg",
-            "--no-warnings",
-            "-o", str(thumb_path.with_suffix("")),
-            source_url
-        ]
-        subprocess.run(cmd, capture_output=True, text=True, timeout=25)
-    except Exception:
-        pass
+def fetch_thumbnail(source_url: str, thumb_path: Path, stream_url: str = "") -> bool:
+    if thumb_path.exists():
+        return True
+
+    # Stufe 1: Schnellster Weg ueber og:image der Sender-Webseite (ARD/ZDF/3sat/Arte)
+    if source_url:
+        try:
+            r = requests.get(source_url, timeout=10, headers={"User-Agent": USER_AGENT})
+            if r.ok:
+                m = re.search(
+                    r"""<meta[^>]+(?:property=["']og:image["'][^>]+content=["']([^"']+)["']|content=["']([^"']+)["'][^>]+property=["']og:image["'])""",
+                    r.text,
+                    re.IGNORECASE
+                )
+                img_url = (m.group(1) or m.group(2)) if m else ""
+                if img_url.startswith("http"):
+                    img = requests.get(img_url, timeout=10, headers={"User-Agent": USER_AGENT})
+                    if img.ok and len(img.content) > 1000:
+                        thumb_path.write_bytes(img.content)
+                        return True
+        except Exception:
+            pass
+
+        # Stufe 2: Fallback ueber yt-dlp
+        try:
+            cmd = [
+                "yt-dlp",
+                "--skip-download",
+                "--write-thumbnail",
+                "--convert-thumbnails", "jpg",
+                "--no-warnings",
+                "-o", str(thumb_path.with_suffix("")),
+                source_url
+            ]
+            subprocess.run(cmd, capture_output=True, text=True, timeout=25)
+            if thumb_path.exists():
+                return True
+        except Exception:
+            pass
+
+    # Stufe 3: Garantierter Fallback - einzelnes Standbild per ffmpeg aus dem Stream (Sekunde 30)
+    if stream_url:
+        try:
+            cmd = [
+                "ffmpeg", "-y", "-ss", "00:00:30",
+                "-i", stream_url,
+                "-frames:v", "1", "-q:v", "3",
+                str(thumb_path)
+            ]
+            subprocess.run(cmd, capture_output=True, text=True, timeout=25)
+            if thumb_path.exists():
+                return True
+        except Exception:
+            pass
+
+    return False
 
 
 def import_mediathek_items(show_title: str, channel: str, items: List[dict], mode: str, subscribe: bool = False):
@@ -317,8 +357,12 @@ def import_mediathek_items(show_title: str, channel: str, items: List[dict], mod
             )
             download_subtitle(it.get("url_subtitle", ""), base_path)
 
-            if it.get("url_website"):
-                fetch_thumbnail(it["url_website"], base_path.with_name(base_path.stem + "-thumb.jpg"))
+            thumb_file = base_path.with_name(base_path.stem + "-thumb.jpg")
+            if fetch_thumbnail(it.get("url_website", ""), thumb_file, stream_url):
+                for art_name in ("poster.jpg", "backdrop.jpg", "season01-poster.jpg"):
+                    art_path = show_dir / art_name
+                    if not art_path.exists():
+                        shutil.copy2(thumb_file, art_path)
 
             state["entries"][entry_id] = {
                 "id": entry_id,
@@ -441,7 +485,12 @@ def import_custom_url(url: str, custom_show_name: str, mode: str):
                 studio=studio,
                 runtime_min=duration_min
             )
-            fetch_thumbnail(ep_url, base_path.with_name(base_path.stem + "-thumb.jpg"))
+            thumb_file = base_path.with_name(base_path.stem + "-thumb.jpg")
+            if fetch_thumbnail(ep_url, thumb_file):
+                for art_name in ("poster.jpg", "backdrop.jpg", "season01-poster.jpg"):
+                    art_path = show_dir / art_name
+                    if not art_path.exists():
+                        shutil.copy2(thumb_file, art_path)
 
             state["entries"][entry_id] = {
                 "id": entry_id,
