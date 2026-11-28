@@ -27,13 +27,32 @@ USER_AGENT = "Mediathek-STRM/1.0 (Jellyfin Companion)"
 
 state_lock = threading.Lock()
 stream_cache: Dict[str, dict] = {}
+progress_state = {
+    "active": False,
+    "percent": 0,
+    "current": "",
+    "done": 0,
+    "total": 0,
+    "last_msg": ""
+}
 
-# Kuratierte Katalog-Pakete fuer den Fernseher & Jellyfin
+# Kategorien mit Ziel-Ordnern fuer Jellyfin unterhalb von media_root
 CATALOG_PRESETS = {
+    "filme": {
+        "title": "Spielfilme",
+        "category": "Filme",
+        "is_movie": True,
+        "shows": [
+            {"title": "Filme im Ersten", "channel": "ARD"},
+            {"title": "Der Fernsehfilm der Woche", "channel": "ZDF"},
+            {"title": "Arte Kino", "channel": "ARTE.DE"},
+            {"title": "Spielfilm", "channel": "3sat"}
+        ]
+    },
     "krimi": {
         "title": "Krimi & Spannung",
-        "description": "Kult-Krimis & Ermittler (Tatort, Polizeiruf 110, Nord bei Nordwest, Tatortreiniger)",
-        "icon": "🕵️",
+        "category": "Serien",
+        "is_movie": False,
         "shows": [
             {"title": "Tatort", "channel": "ARD"},
             {"title": "Polizeiruf 110", "channel": "ARD"},
@@ -45,20 +64,22 @@ CATALOG_PRESETS = {
     },
     "doku": {
         "title": "Dokus & Wissen",
-        "description": "Faszinierende Dokumentationen, Natur & Geschichte (Terra X, Feuer & Flamme, Planet Erde)",
-        "icon": "🌍",
+        "category": "Dokus",
+        "is_movie": False,
         "shows": [
             {"title": "Terra X", "channel": "ZDF"},
             {"title": "Feuer & Flamme", "channel": "WDR"},
             {"title": "Leschs Kosmos", "channel": "ZDF"},
             {"title": "Planet Erde", "channel": ""},
-            {"title": "Die großen Kriminalfälle", "channel": "ARD"}
+            {"title": "Die großen Kriminalfälle", "channel": "ARD"},
+            {"title": "Quarks", "channel": "WDR"},
+            {"title": "42 - Die Antwort auf fast alles", "channel": "ARTE.DE"}
         ]
     },
     "satire": {
         "title": "Satire & Comedy",
-        "description": "Scharfe Satire & humorvolle Rückblicke (heute-show, Magazin Royale, Die Anstalt, extra 3)",
-        "icon": "🎭",
+        "category": "Satire-Talk",
+        "is_movie": False,
         "shows": [
             {"title": "heute-show", "channel": "ZDF"},
             {"title": "ZDF Magazin Royale", "channel": "ZDF"},
@@ -67,10 +88,22 @@ CATALOG_PRESETS = {
             {"title": "Nuhr im Ersten", "channel": "ARD"}
         ]
     },
+    "talk": {
+        "title": "Talkshows & Diskurs",
+        "category": "Satire-Talk",
+        "is_movie": False,
+        "shows": [
+            {"title": "Markus Lanz", "channel": "ZDF"},
+            {"title": "maischberger", "channel": "ARD"},
+            {"title": "Caren Miosga", "channel": "ARD"},
+            {"title": "hart aber fair", "channel": "ARD"},
+            {"title": "Presseclub", "channel": "ARD"}
+        ]
+    },
     "reportage": {
         "title": "Reportagen & Investigativ",
-        "description": "Journalistische Recherchen & Reportagen (STRG_F, Y-Kollektiv, Panorama, Monitor)",
-        "icon": "📰",
+        "category": "Dokus",
+        "is_movie": False,
         "shows": [
             {"title": "STRG_F", "channel": "NDR"},
             {"title": "Y-Kollektiv", "channel": "Radio Bremen"},
@@ -79,27 +112,29 @@ CATALOG_PRESETS = {
             {"title": "Die Story im Ersten", "channel": "ARD"}
         ]
     },
+    "kultur": {
+        "title": "Kultur, Musik & Konzerte",
+        "category": "Kultur",
+        "is_movie": False,
+        "shows": [
+            {"title": "Arte Concert", "channel": "ARTE.DE"},
+            {"title": "Rockpalast", "channel": "WDR"},
+            {"title": "Tracks", "channel": "ARTE.DE"},
+            {"title": "Eisenbahn-Romantik", "channel": "SWR"}
+        ]
+    },
     "kinder": {
         "title": "Kinder & Familie",
-        "description": "Unterhaltung und Wissen für Groß und Klein (Maus, Löwenzahn, Pfefferkörner)",
-        "icon": "🐭",
+        "category": "Kinder",
+        "is_movie": False,
         "shows": [
             {"title": "Die Sendung mit der Maus", "channel": "WDR"},
             {"title": "Löwenzahn", "channel": "ZDF"},
             {"title": "Die Pfefferkörner", "channel": "NDR"},
-            {"title": "Wissen macht Ah!", "channel": "WDR"},
-            {"title": "Checker Tobi", "channel": "BR"}
+            {"title": "Checker Tobi", "channel": "BR"},
+            {"title": "Wissen macht Ah!", "channel": "WDR"}
         ]
     }
-}
-
-progress_state = {
-    "active": False,
-    "percent": 0,
-    "current": "",
-    "done": 0,
-    "total": 0,
-    "last_msg": ""
 }
 
 DEFAULT_CONFIG = {
@@ -108,11 +143,12 @@ DEFAULT_CONFIG = {
     "jellyfin_url": "http://DEINE_OMV_IP:8096",
     "jellyfin_api_key": "",
     "default_mode": "strm",
+    "catalog_mode": "strm",
     "use_proxy_in_strm": True,
     "auto_cleanup_expired": True,
     "sync_interval_hours": 12,
     "catalog_enabled": True,
-    "catalog_active_presets": ["krimi", "doku", "satire"],
+    "catalog_active_presets": ["filme", "krimi", "doku", "satire"],
     "catalog_custom_shows": [],
     "catalog_max_episodes_per_show": 10,
     "catalog_auto_sync": True
@@ -122,7 +158,6 @@ DEFAULT_CONFIG = {
 @app.middleware("http")
 async def allow_iframe_middleware(request: Request, call_next):
     response = await call_next(request)
-    # Erlaubt die direkte Einbettung in Jellyfin (Custom Tabs / Plugin-Frame)
     response.headers["Content-Security-Policy"] = "frame-ancestors *"
     if "X-Frame-Options" in response.headers:
         del response.headers["X-Frame-Options"]
@@ -191,7 +226,7 @@ def trigger_jellyfin_refresh(cfg: dict):
         if cfg.get("jellyfin_url") and cfg.get("jellyfin_api_key"):
             jellyfin_request("POST", "/Library/Refresh", cfg)
     except Exception as e:
-        print(f"[Jellyfin Refresh Fehler] {e}")
+        print(f"[Jellyfin Refresh] {e}")
 
 
 def query_mediathek(search_term: str, channel: str = "", size: int = 80) -> List[dict]:
@@ -260,6 +295,28 @@ def write_episode_nfo(
     nfo_path.write_text(xml, encoding="utf-8")
 
 
+def write_movie_nfo(
+    nfo_path: Path,
+    title: str,
+    plot: str,
+    aired: str,
+    studio: str,
+    runtime_min: int
+):
+    year = aired[:4] if len(aired) >= 4 else ""
+    xml = f"""<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<movie>
+  <title>{xml_escape(title)}</title>
+  <year>{xml_escape(year)}</year>
+  <plot>{xml_escape(plot or "")}</plot>
+  <premiered>{xml_escape(aired)}</premiered>
+  <studio>{xml_escape(studio)}</studio>
+  <runtime>{runtime_min}</runtime>
+</movie>
+"""
+    nfo_path.write_text(xml, encoding="utf-8")
+
+
 def download_file_stream(url: str, dest: Path) -> bool:
     tmp = dest.with_suffix(dest.suffix + ".part")
     try:
@@ -294,7 +351,6 @@ def fetch_thumbnail(source_url: str, thumb_path: Path, stream_url: str = "") -> 
     if thumb_path.exists():
         return True
 
-    # Stufe 1: Schnellster Weg ueber og:image der Sender-Webseite (ARD/ZDF/3sat/Arte)
     if source_url:
         try:
             r = requests.get(source_url, timeout=10, headers={"User-Agent": USER_AGENT})
@@ -313,7 +369,6 @@ def fetch_thumbnail(source_url: str, thumb_path: Path, stream_url: str = "") -> 
         except Exception:
             pass
 
-        # Stufe 2: Fallback ueber yt-dlp
         try:
             cmd = [
                 "yt-dlp",
@@ -330,7 +385,6 @@ def fetch_thumbnail(source_url: str, thumb_path: Path, stream_url: str = "") -> 
         except Exception:
             pass
 
-    # Stufe 3: Garantierter Fallback - einzelnes Standbild per ffmpeg aus dem Stream (Sekunde 30)
     if stream_url:
         try:
             cmd = [
@@ -348,23 +402,23 @@ def fetch_thumbnail(source_url: str, thumb_path: Path, stream_url: str = "") -> 
     return False
 
 
-def import_mediathek_items(show_title: str, channel: str, items: List[dict], mode: str, subscribe: bool = False):
+def import_mediathek_items(
+    show_title: str,
+    channel: str,
+    items: List[dict],
+    mode: str,
+    subscribe: bool = False,
+    category: str = "Serien",
+    is_movie: bool = False
+):
     cfg = load_config()
     state = load_state()
     media_root = Path(cfg.get("media_root", "/media"))
 
-    folder_name = sanitize_filename(f"{show_title} ({channel})" if channel else show_title)
-    show_dir = media_root / folder_name
-    season_dir = show_dir / "Season 01"
-    season_dir.mkdir(parents=True, exist_ok=True)
+    target_category_dir = media_root / sanitize_filename(category or "Serien")
+    target_category_dir.mkdir(parents=True, exist_ok=True)
 
     sorted_items = sorted(items, key=lambda x: x.get("timestamp", 0))
-    write_tvshow_nfo(
-        show_dir,
-        title=show_title,
-        studio=channel or "Mediathek",
-        plot=sorted_items[0].get("description", "") if sorted_items else ""
-    )
 
     progress_state.update({
         "active": True,
@@ -376,22 +430,250 @@ def import_mediathek_items(show_title: str, channel: str, items: List[dict], mod
     })
 
     try:
-        for idx, it in enumerate(sorted_items, start=1):
-            ep_title = it.get("title") or f"Folge {idx}"
-            stream_url = pick_best_mvw_url(it)
-            if not stream_url:
-                continue
+        if is_movie:
+            for idx, it in enumerate(sorted_items, start=1):
+                movie_title = it.get("title") or show_title
+                stream_url = pick_best_mvw_url(it)
+                if not stream_url:
+                    continue
 
-            entry_id = make_entry_id(f"mvw_{it.get('id', idx)}")
+                ts = it.get("timestamp") or 0
+                aired = datetime.fromtimestamp(ts).strftime("%Y-%m-%d") if ts else ""
+                year = aired[:4] if aired else ""
+                duration_min = max(1, int((it.get("duration") or 0) / 60))
+
+                folder_name = sanitize_filename(f"{movie_title} ({year})" if year else movie_title)
+                movie_dir = target_category_dir / folder_name
+                movie_dir.mkdir(parents=True, exist_ok=True)
+
+                base_name = folder_name
+                base_path = movie_dir / base_name
+
+                entry_id = make_entry_id(f"mvw_{it.get('id', idx)}")
+                progress_state["current"] = f"{movie_title} ({idx}/{len(sorted_items)})"
+
+                actual_mode = mode
+                media_file = base_path.with_suffix(".strm")
+
+                if mode == "mp4":
+                    mp4_file = base_path.with_suffix(".mp4")
+                    if not mp4_file.exists():
+                        ok = download_file_stream(stream_url, mp4_file)
+                        if ok:
+                            media_file = mp4_file
+                            base_path.with_suffix(".strm").unlink(missing_ok=True)
+                        else:
+                            actual_mode = "strm"
+                    else:
+                        media_file = mp4_file
+
+                if actual_mode == "strm":
+                    strm_file = base_path.with_suffix(".strm")
+                    if cfg.get("use_proxy_in_strm", True):
+                        proxy_url = f"{cfg.get('base_url', '').rstrip('/')}/play/{entry_id}"
+                        strm_file.write_text(proxy_url + "\n", encoding="utf-8")
+                    else:
+                        strm_file.write_text(stream_url + "\n", encoding="utf-8")
+                    media_file = strm_file
+
+                write_movie_nfo(
+                    base_path.with_suffix(".nfo"),
+                    title=movie_title,
+                    plot=it.get("description", ""),
+                    aired=aired,
+                    studio=channel or it.get("channel", "Mediathek"),
+                    runtime_min=duration_min
+                )
+                download_subtitle(it.get("url_subtitle", ""), base_path)
+
+                poster_file = movie_dir / "poster.jpg"
+                fetch_thumbnail(it.get("url_website", ""), poster_file, stream_url)
+
+                state["entries"][entry_id] = {
+                    "id": entry_id,
+                    "source": "mediathek",
+                    "show": show_title,
+                    "channel": channel or it.get("channel", ""),
+                    "title": movie_title,
+                    "mode": actual_mode,
+                    "category": category,
+                    "is_movie": True,
+                    "file_path": str(media_file),
+                    "base_path": str(base_path),
+                    "direct_url": stream_url,
+                    "page_url": it.get("url_website", ""),
+                    "subtitle_url": it.get("url_subtitle", ""),
+                    "aired": aired,
+                    "added_at": int(time.time())
+                }
+                save_state(state)
+                progress_state["done"] = idx
+                progress_state["percent"] = int((idx / max(1, len(sorted_items))) * 100)
+
+        else:
+            folder_name = sanitize_filename(f"{show_title} ({channel})" if channel else show_title)
+            show_dir = target_category_dir / folder_name
+            season_dir = show_dir / "Season 01"
+            season_dir.mkdir(parents=True, exist_ok=True)
+
+            write_tvshow_nfo(
+                show_dir,
+                title=show_title,
+                studio=channel or "Mediathek",
+                plot=sorted_items[0].get("description", "") if sorted_items else ""
+            )
+
+            for idx, it in enumerate(sorted_items, start=1):
+                ep_title = it.get("title") or f"Folge {idx}"
+                stream_url = pick_best_mvw_url(it)
+                if not stream_url:
+                    continue
+
+                entry_id = make_entry_id(f"mvw_{it.get('id', idx)}")
+                safe_ep = sanitize_filename(ep_title, max_len=80)
+                base_name = f"{sanitize_filename(show_title, max_len=60)} - S01E{idx:02d} - {safe_ep}"
+                base_path = season_dir / base_name
+
+                ts = it.get("timestamp") or 0
+                aired = datetime.fromtimestamp(ts).strftime("%Y-%m-%d") if ts else ""
+                duration_min = max(1, int((it.get("duration") or 0) / 60))
+
+                progress_state["current"] = f"{ep_title} ({idx}/{len(sorted_items)})"
+
+                actual_mode = mode
+                media_file = base_path.with_suffix(".strm")
+
+                if mode == "mp4":
+                    mp4_file = base_path.with_suffix(".mp4")
+                    if not mp4_file.exists():
+                        ok = download_file_stream(stream_url, mp4_file)
+                        if ok:
+                            media_file = mp4_file
+                            base_path.with_suffix(".strm").unlink(missing_ok=True)
+                        else:
+                            actual_mode = "strm"
+                    else:
+                        media_file = mp4_file
+
+                if actual_mode == "strm":
+                    strm_file = base_path.with_suffix(".strm")
+                    if cfg.get("use_proxy_in_strm", True):
+                        proxy_url = f"{cfg.get('base_url', '').rstrip('/')}/play/{entry_id}"
+                        strm_file.write_text(proxy_url + "\n", encoding="utf-8")
+                    else:
+                        strm_file.write_text(stream_url + "\n", encoding="utf-8")
+                    media_file = strm_file
+
+                write_episode_nfo(
+                    base_path.with_suffix(".nfo"),
+                    title=ep_title,
+                    season=1,
+                    episode=idx,
+                    plot=it.get("description", ""),
+                    aired=aired,
+                    studio=channel or it.get("channel", "Mediathek"),
+                    runtime_min=duration_min
+                )
+                download_subtitle(it.get("url_subtitle", ""), base_path)
+
+                thumb_file = base_path.with_name(base_path.stem + "-thumb.jpg")
+                if fetch_thumbnail(it.get("url_website", ""), thumb_file, stream_url):
+                    for art_name in ("poster.jpg", "backdrop.jpg", "season01-poster.jpg"):
+                        art_path = show_dir / art_name
+                        if not art_path.exists():
+                            shutil.copy2(thumb_file, art_path)
+
+                state["entries"][entry_id] = {
+                    "id": entry_id,
+                    "source": "mediathek",
+                    "show": show_title,
+                    "channel": channel or it.get("channel", ""),
+                    "title": ep_title,
+                    "mode": actual_mode,
+                    "category": category,
+                    "is_movie": False,
+                    "file_path": str(media_file),
+                    "base_path": str(base_path),
+                    "direct_url": stream_url,
+                    "page_url": it.get("url_website", ""),
+                    "subtitle_url": it.get("url_subtitle", ""),
+                    "aired": aired,
+                    "added_at": int(time.time())
+                }
+                save_state(state)
+
+                progress_state["done"] = idx
+                progress_state["percent"] = int((idx / max(1, len(sorted_items))) * 100)
+
+        if subscribe:
+            sub_id = make_entry_id(f"sub_{channel}_{show_title}")
+            state["subscriptions"][sub_id] = {
+                "id": sub_id,
+                "show": show_title,
+                "channel": channel,
+                "mode": mode,
+                "category": category,
+                "is_movie": is_movie,
+                "last_sync": int(time.time())
+            }
+            save_state(state)
+
+        trigger_jellyfin_refresh(cfg)
+        progress_state["last_msg"] = f"Fertig: {show_title} ({len(sorted_items)} Einträge)"
+    finally:
+        progress_state["active"] = False
+
+
+def import_custom_url(url: str, custom_show_name: str, mode: str, category: str = "Eigene"):
+    cfg = load_config()
+    state = load_state()
+    media_root = Path(cfg.get("media_root", "/media"))
+
+    target_category_dir = media_root / sanitize_filename(category or "Eigene")
+    target_category_dir.mkdir(parents=True, exist_ok=True)
+
+    progress_state.update({
+        "active": True,
+        "percent": 0,
+        "done": 0,
+        "total": 1,
+        "current": "Metadaten laden...",
+        "last_msg": ""
+    })
+
+    try:
+        cmd_meta = ["yt-dlp", "-J", "--flat-playlist", url]
+        res = subprocess.run(cmd_meta, capture_output=True, text=True, timeout=40)
+        if res.returncode != 0:
+            raise ValueError(f"yt-dlp Fehler: {res.stderr[:200]}")
+
+        meta = json.loads(res.stdout)
+        is_playlist = "entries" in meta and bool(meta["entries"])
+        raw_items = meta["entries"] if is_playlist else [meta]
+
+        detected_title = custom_show_name.strip() or meta.get("title") or "Eigener Import"
+        folder_name = sanitize_filename(detected_title)
+        show_dir = target_category_dir / folder_name
+        season_dir = show_dir / "Season 01"
+        season_dir.mkdir(parents=True, exist_ok=True)
+
+        write_tvshow_nfo(show_dir, title=detected_title, studio=meta.get("extractor_key") or "Web", plot=meta.get("description", ""))
+
+        progress_state["total"] = len(raw_items)
+
+        for idx, it in enumerate(raw_items, start=1):
+            ep_title = it.get("title") or f"Folge {idx}"
+            item_url = it.get("webpage_url") or it.get("url") or url
+            progress_state["current"] = f"{ep_title} ({idx}/{len(raw_items)})"
+
+            entry_id = make_entry_id(f"url_{it.get('id', idx)}_{idx}")
             safe_ep = sanitize_filename(ep_title, max_len=80)
-            base_name = f"{sanitize_filename(show_title, max_len=60)} - S01E{idx:02d} - {safe_ep}"
+            base_name = f"{sanitize_filename(detected_title, max_len=60)} - S01E{idx:02d} - {safe_ep}"
             base_path = season_dir / base_name
 
-            ts = it.get("timestamp") or 0
-            aired = datetime.fromtimestamp(ts).strftime("%Y-%m-%d") if ts else ""
+            upload_date = it.get("upload_date") or ""
+            aired = f"{upload_date[:4]}-{upload_date[4:6]}-{upload_date[6:8]}" if len(upload_date) == 8 else ""
             duration_min = max(1, int((it.get("duration") or 0) / 60))
-
-            progress_state["current"] = f"{ep_title} ({idx}/{len(sorted_items)})"
 
             actual_mode = mode
             media_file = base_path.with_suffix(".strm")
@@ -399,21 +681,26 @@ def import_mediathek_items(show_title: str, channel: str, items: List[dict], mod
             if mode == "mp4":
                 mp4_file = base_path.with_suffix(".mp4")
                 if not mp4_file.exists():
-                    ok = download_file_stream(stream_url, mp4_file)
-                    if ok:
+                    dl_cmd = [
+                        "yt-dlp",
+                        "-f", "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+                        "--no-warnings",
+                        "-o", str(mp4_file),
+                        item_url
+                    ]
+                    dl_res = subprocess.run(dl_cmd, capture_output=True, text=True, timeout=600)
+                    if dl_res.returncode == 0 and mp4_file.exists():
                         media_file = mp4_file
                         base_path.with_suffix(".strm").unlink(missing_ok=True)
                     else:
                         actual_mode = "strm"
                 else:
                     media_file = mp4_file
+
             if actual_mode == "strm":
                 strm_file = base_path.with_suffix(".strm")
-                if cfg.get("use_proxy_in_strm", True):
-                    proxy_url = f"{cfg.get('base_url', '').rstrip('/')}/play/{entry_id}"
-                    strm_file.write_text(proxy_url + "\n", encoding="utf-8")
-                else:
-                    strm_file.write_text(stream_url + "\n", encoding="utf-8")
+                proxy_url = f"{cfg.get('base_url', '').rstrip('/')}/play/{entry_id}"
+                strm_file.write_text(proxy_url + "\n", encoding="utf-8")
                 media_file = strm_file
 
             write_episode_nfo(
@@ -423,141 +710,12 @@ def import_mediathek_items(show_title: str, channel: str, items: List[dict], mod
                 episode=idx,
                 plot=it.get("description", ""),
                 aired=aired,
-                studio=channel or it.get("channel", "Mediathek"),
+                studio=it.get("extractor_key") or "Web",
                 runtime_min=duration_min
             )
-            download_subtitle(it.get("url_subtitle", ""), base_path)
 
             thumb_file = base_path.with_name(base_path.stem + "-thumb.jpg")
-            if fetch_thumbnail(it.get("url_website", ""), thumb_file, stream_url):
-                for art_name in ("poster.jpg", "backdrop.jpg", "season01-poster.jpg"):
-                    art_path = show_dir / art_name
-                    if not art_path.exists():
-                        shutil.copy2(thumb_file, art_path)
-
-            state["entries"][entry_id] = {
-                "id": entry_id,
-                "source": "mediathek",
-                "show": show_title,
-                "channel": channel or it.get("channel", ""),
-                "title": ep_title,
-                "mode": actual_mode,
-                "file_path": str(media_file),
-                "base_path": str(base_path),
-                "direct_url": stream_url,
-                "page_url": it.get("url_website", ""),
-                "subtitle_url": it.get("url_subtitle", ""),
-                "aired": aired,
-                "added_at": int(time.time())
-            }
-            save_state(state)
-
-            progress_state["done"] = idx
-            progress_state["percent"] = int((idx / max(1, len(sorted_items))) * 100)
-
-        if subscribe:
-            sub_id = make_entry_id(f"sub_{channel}_{show_title}")
-            state["subscriptions"][sub_id] = {
-                "id": sub_id,
-                "show": show_title,
-                "channel": channel,
-                "mode": mode,
-                "last_sync": int(time.time())
-            }
-            save_state(state)
-
-        trigger_jellyfin_refresh(cfg)
-        progress_state["last_msg"] = f"Import abgeschlossen: {show_title} ({len(sorted_items)} Folgen)"
-    finally:
-        progress_state["active"] = False
-
-
-def import_custom_url(url: str, custom_show_name: str, mode: str):
-    cfg = load_config()
-    state = load_state()
-    media_root = Path(cfg.get("media_root", "/media"))
-
-    progress_state.update({
-        "active": True,
-        "percent": 5,
-        "done": 0,
-        "total": 1,
-        "current": "Metadaten werden gelesen...",
-        "last_msg": ""
-    })
-
-    try:
-        cmd = ["yt-dlp", "--dump-single-json", "--flat-playlist", "--no-warnings", url]
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
-        if res.returncode != 0 or not res.stdout.strip():
-            progress_state["last_msg"] = f"Fehler beim Lesen der URL: {res.stderr[:200]}"
-            return
-
-        info = json.loads(res.stdout)
-        entries = info.get("entries") or [info]
-        show_title = custom_show_name.strip() or info.get("title") or info.get("uploader") or "Eigene Quelle"
-        studio = info.get("uploader") or "Web"
-
-        show_dir = media_root / sanitize_filename(show_title)
-        season_dir = show_dir / "Season 01"
-        season_dir.mkdir(parents=True, exist_ok=True)
-        write_tvshow_nfo(show_dir, title=show_title, studio=studio, plot=info.get("description", ""))
-
-        progress_state["total"] = len(entries)
-
-        for idx, entry in enumerate(entries, start=1):
-            if not entry:
-                continue
-            ep_title = entry.get("title") or f"Folge {idx}"
-            ep_url = entry.get("webpage_url") or entry.get("url") or url
-            if ep_url and not ep_url.startswith("http"):
-                ep_url = f"https://www.youtube.com/watch?v={ep_url}"
-
-            entry_id = make_entry_id(f"url_{entry.get('id', idx)}_{idx}")
-            base_name = f"{sanitize_filename(show_title, 60)} - S01E{idx:02d} - {sanitize_filename(ep_title, 80)}"
-            base_path = season_dir / base_name
-            progress_state["current"] = f"{ep_title} ({idx}/{len(entries)})"
-
-            actual_mode = mode
-            media_file = base_path.with_suffix(".strm")
-
-            if mode == "mp4":
-                mp4_file = base_path.with_suffix(".mp4")
-                dl_cmd = [
-                    "yt-dlp",
-                    "-f", "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
-                    "--merge-output-format", "mp4",
-                    "--no-warnings",
-                    "-o", str(mp4_file),
-                    ep_url
-                ]
-                dl = subprocess.run(dl_cmd, capture_output=True, text=True, timeout=600)
-                if dl.returncode == 0 and mp4_file.exists():
-                    media_file = mp4_file
-                else:
-                    actual_mode = "strm"
-
-            if actual_mode == "strm":
-                proxy_url = f"{cfg.get('base_url', '').rstrip('/')}/play/{entry_id}"
-                media_file = base_path.with_suffix(".strm")
-                media_file.write_text(proxy_url + "\n", encoding="utf-8")
-
-            upload_date = entry.get("upload_date") or ""
-            aired = f"{upload_date[:4]}-{upload_date[4:6]}-{upload_date[6:8]}" if len(upload_date) == 8 else ""
-            duration_min = max(1, int((entry.get("duration") or 0) / 60))
-
-            write_episode_nfo(
-                base_path.with_suffix(".nfo"),
-                title=ep_title,
-                season=1,
-                episode=idx,
-                plot=entry.get("description", ""),
-                aired=aired,
-                studio=studio,
-                runtime_min=duration_min
-            )
-            thumb_file = base_path.with_name(base_path.stem + "-thumb.jpg")
-            if fetch_thumbnail(ep_url, thumb_file):
+            if fetch_thumbnail(item_url, thumb_file):
                 for art_name in ("poster.jpg", "backdrop.jpg", "season01-poster.jpg"):
                     art_path = show_dir / art_name
                     if not art_path.exists():
@@ -566,14 +724,16 @@ def import_custom_url(url: str, custom_show_name: str, mode: str):
             state["entries"][entry_id] = {
                 "id": entry_id,
                 "source": "custom_url",
-                "show": show_title,
-                "channel": studio,
+                "show": detected_title,
+                "channel": it.get("extractor_key") or "Web",
                 "title": ep_title,
                 "mode": actual_mode,
+                "category": category,
+                "is_movie": False,
                 "file_path": str(media_file),
                 "base_path": str(base_path),
                 "direct_url": "",
-                "page_url": ep_url,
+                "page_url": item_url,
                 "subtitle_url": "",
                 "aired": aired,
                 "added_at": int(time.time())
@@ -581,46 +741,130 @@ def import_custom_url(url: str, custom_show_name: str, mode: str):
             save_state(state)
 
             progress_state["done"] = idx
-            progress_state["percent"] = int((idx / max(1, len(entries))) * 100)
+            progress_state["percent"] = int((idx / max(1, len(raw_items))) * 100)
 
         trigger_jellyfin_refresh(cfg)
-        progress_state["last_msg"] = f"URL-Import abgeschlossen: {show_title}"
+        progress_state["last_msg"] = f"Fertig: {detected_title} ({len(raw_items)} Folgen)"
+    except Exception as e:
+        progress_state["last_msg"] = f"Fehler beim Import: {e}"
     finally:
         progress_state["active"] = False
 
 
 def resolve_stream_url(entry: dict) -> Optional[str]:
-    entry_id = entry["id"]
     now = time.time()
+    entry_id = entry["id"]
+
     cached = stream_cache.get(entry_id)
-    if cached and cached["expires"] > now:
+    if cached and cached.get("expires", 0) > now:
         return cached["url"]
 
-    direct = entry.get("direct_url", "")
-    if direct:
+    direct = entry.get("direct_url")
+    if direct and direct.startswith("http"):
         try:
             head = requests.head(direct, timeout=5, allow_redirects=True, headers={"User-Agent": USER_AGENT})
-            if head.status_code < 400:
-                stream_cache[entry_id] = {"url": direct, "expires": now + 1800}
+            if head.status_code in (200, 302, 206):
+                stream_cache[entry_id] = {"url": direct, "expires": now + 7200}
                 return direct
         except Exception:
             pass
 
-    page_url = entry.get("page_url") or direct
-    if not page_url:
-        return None
+    page = entry.get("page_url")
+    if not page:
+        return direct or None
 
     try:
-        cmd = ["yt-dlp", "-g", "-f", "best[ext=mp4]/best", "--no-warnings", page_url]
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=25)
+        cmd = ["yt-dlp", "-g", "-f", "best[ext=mp4]/best", page]
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
         lines = [ln.strip() for ln in res.stdout.splitlines() if ln.strip().startswith("http")]
         if lines:
             stream_cache[entry_id] = {"url": lines[0], "expires": now + 1800}
             return lines[0]
     except Exception as e:
-        print(f"[Resolve Fehler] {entry_id}: {e}")
+        print(f"[Resolve] {entry_id}: {e}")
 
     return direct or None
+
+
+def download_single_entry_mp4(entry: dict) -> bool:
+    try:
+        base = Path(entry["base_path"])
+        mp4_file = base.with_suffix(".mp4")
+        if mp4_file.exists() and mp4_file.stat().st_size > 10000:
+            base.with_suffix(".strm").unlink(missing_ok=True)
+            return True
+
+        ok = False
+        if entry.get("direct_url"):
+            ok = download_file_stream(entry["direct_url"], mp4_file)
+        if not ok and entry.get("page_url"):
+            cmd = ["yt-dlp", "-f", "best[ext=mp4]/best", "-o", str(mp4_file), entry["page_url"]]
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+            ok = res.returncode == 0 and mp4_file.exists()
+        if ok:
+            base.with_suffix(".strm").unlink(missing_ok=True)
+            return True
+    except Exception as e:
+        print(f"[Download Error] {entry.get('title')}: {e}")
+    return False
+
+
+def run_show_download_all(show_name: str):
+    cfg = load_config()
+    state = load_state()
+
+    to_download = [
+        eid for eid, ent in state.get("entries", {}).items()
+        if ent.get("show") == show_name and ent.get("mode") != "mp4"
+    ]
+
+    if not to_download:
+        progress_state["last_msg"] = f"Alle Folgen von '{show_name}' sind bereits als MP4 geladen."
+        return
+
+    progress_state.update({
+        "active": True,
+        "percent": 0,
+        "current": f"Staffel-Download: {show_name} (0/{len(to_download)})",
+        "done": 0,
+        "total": len(to_download),
+        "last_msg": ""
+    })
+
+    downloaded = 0
+    try:
+        for idx, eid in enumerate(to_download, start=1):
+            st = load_state()
+            ent = st["entries"].get(eid)
+            if not ent:
+                continue
+
+            ep_title = ent.get("title") or f"Folge {idx}"
+            progress_state["current"] = f"Lade {show_name}: {ep_title} ({idx}/{len(to_download)})"
+
+            success = download_single_entry_mp4(ent)
+            if success:
+                st = load_state()
+                if eid in st["entries"]:
+                    st["entries"][eid]["mode"] = "mp4"
+                    st["entries"][eid]["file_path"] = str(Path(ent["base_path"]).with_suffix(".mp4"))
+                    save_state(st)
+                downloaded += 1
+
+            progress_state["done"] = idx
+            progress_state["percent"] = int((idx / len(to_download)) * 100)
+
+        # Abo-Modus auf MP4 umstellen, falls ein Abo existiert
+        st = load_state()
+        for sub in st.get("subscriptions", {}).values():
+            if sub.get("show") == show_name:
+                sub["mode"] = "mp4"
+        save_state(st)
+
+        trigger_jellyfin_refresh(cfg)
+        progress_state["last_msg"] = f"Staffel-Download fertig: {show_name} ({downloaded}/{len(to_download)} Folgen gespeichert)"
+    finally:
+        progress_state["active"] = False
 
 
 def run_subscription_sync():
@@ -630,12 +874,20 @@ def run_subscription_sync():
 
     for sub in subs:
         try:
-            results = query_mediathek(sub["show"], channel=sub.get("channel", ""), size=60)
+            results = query_mediathek(sub["show"], channel=sub.get("channel", ""), size=50)
             exact = [r for r in results if r.get("topic", "").lower() == sub["show"].lower()]
             if exact:
-                import_mediathek_items(sub["show"], sub.get("channel", ""), exact, sub.get("mode", "strm"), subscribe=True)
+                import_mediathek_items(
+                    sub["show"],
+                    sub.get("channel", ""),
+                    exact,
+                    sub.get("mode", "strm"),
+                    subscribe=True,
+                    category=sub.get("category", "Serien"),
+                    is_movie=sub.get("is_movie", False)
+                )
         except Exception as e:
-            print(f"[Abo-Sync Fehler] {sub['show']}: {e}")
+            print(f"[Abo-Sync] {sub['show']}: {e}")
 
     if cfg.get("auto_cleanup_expired", True):
         state = load_state()
@@ -657,66 +909,88 @@ def run_subscription_sync():
             trigger_jellyfin_refresh(cfg)
 
 
-
 def run_catalog_sync():
     cfg = load_config()
     if not cfg.get("catalog_enabled", True):
         return
 
-    active_presets = cfg.get("catalog_active_presets", ["krimi", "doku", "satire"])
+    active_presets = cfg.get("catalog_active_presets", ["filme", "krimi", "doku", "satire"])
     custom_shows = cfg.get("catalog_custom_shows", [])
     max_eps = max(1, int(cfg.get("catalog_max_episodes_per_show", 10)))
+    cat_mode = cfg.get("catalog_mode", "strm")
 
-    all_shows = []
+    tasks = []
     for p_key in active_presets:
         if p_key in CATALOG_PRESETS:
-            all_shows.extend(CATALOG_PRESETS[p_key]["shows"])
+            p_data = CATALOG_PRESETS[p_key]
+            for s in p_data["shows"]:
+                tasks.append({
+                    "title": s["title"],
+                    "channel": s.get("channel", ""),
+                    "category": p_data["category"],
+                    "is_movie": p_data.get("is_movie", False)
+                })
+
     for cs in custom_shows:
         if isinstance(cs, str) and cs.strip():
-            all_shows.append({"title": cs.strip(), "channel": ""})
+            tasks.append({"title": cs.strip(), "channel": "", "category": "Serien", "is_movie": False})
         elif isinstance(cs, dict) and cs.get("title"):
-            all_shows.append(cs)
+            tasks.append({
+                "title": cs["title"],
+                "channel": cs.get("channel", ""),
+                "category": cs.get("category", "Serien"),
+                "is_movie": cs.get("is_movie", False)
+            })
 
-    # Deduplizieren
     seen = set()
-    unique_shows = []
-    for s in all_shows:
-        k = (s["title"].lower(), s.get("channel", "").lower())
+    unique_tasks = []
+    for t in tasks:
+        k = (t["title"].lower(), t.get("channel", "").lower())
         if k not in seen:
             seen.add(k)
-            unique_shows.append(s)
+            unique_tasks.append(t)
 
     progress_state.update({
         "active": True,
         "percent": 0,
-        "current": f"Auto-Katalog Aktualisierung startet ({len(unique_shows)} Sendungen)...",
+        "current": f"Katalog-Sync ({len(unique_tasks)} Sendungen/Rubriken)...",
         "done": 0,
-        "total": len(unique_shows),
+        "total": len(unique_tasks),
         "last_msg": ""
     })
 
     try:
-        for idx, show_info in enumerate(unique_shows, start=1):
-            s_title = show_info["title"]
-            s_chan = show_info.get("channel", "")
-            progress_state["current"] = f"Katalog: {s_title} ({idx}/{len(unique_shows)})"
+        for idx, task in enumerate(unique_tasks, start=1):
+            s_title = task["title"]
+            s_chan = task.get("channel", "")
+            s_cat = task.get("category", "Serien")
+            s_mov = task.get("is_movie", False)
+
+            progress_state["current"] = f"{s_title} ({idx}/{len(unique_tasks)})"
             try:
                 results = query_mediathek(s_title, channel=s_chan, size=max_eps * 3)
                 exact = [r for r in results if r.get("topic", "").strip().lower() == s_title.strip().lower()]
                 if not exact:
                     exact = results[:max_eps]
-                # Neueste zuerst
                 exact_sorted = sorted(exact, key=lambda x: x.get("timestamp", 0), reverse=True)[:max_eps]
                 if exact_sorted:
-                    import_mediathek_items(s_title, s_chan, exact_sorted, mode="strm", subscribe=True)
+                    import_mediathek_items(
+                        s_title,
+                        s_chan,
+                        exact_sorted,
+                        mode=cat_mode,
+                        subscribe=True,
+                        category=s_cat,
+                        is_movie=s_mov
+                    )
             except Exception as e:
                 print(f"[Katalog-Sync Fehler] {s_title}: {e}")
 
             progress_state["done"] = idx
-            progress_state["percent"] = int((idx / max(1, len(unique_shows))) * 100)
+            progress_state["percent"] = int((idx / max(1, len(unique_tasks))) * 100)
 
         trigger_jellyfin_refresh(cfg)
-        progress_state["last_msg"] = f"Katalog fertig: {len(unique_shows)} Sendungen in Jellyfin gespiegelt!"
+        progress_state["last_msg"] = f"Katalog fertig: {len(unique_tasks)} Rubriken aktualisiert ({cat_mode.upper()})"
     finally:
         progress_state["active"] = False
 
@@ -731,7 +1005,6 @@ def background_loop():
             run_catalog_sync()
 
 
-
 threading.Thread(target=background_loop, daemon=True).start()
 
 
@@ -743,7 +1016,7 @@ def play_proxy(entry_id: str):
         raise HTTPException(status_code=404, detail="Eintrag nicht gefunden")
     url = resolve_stream_url(entry)
     if not url:
-        raise HTTPException(status_code=502, detail="Stream konnte nicht aufgelöst werden")
+        raise HTTPException(status_code=502, detail="Stream nicht verfügbar")
     return RedirectResponse(url=url, status_code=302)
 
 
@@ -764,7 +1037,6 @@ def api_test_jellyfin():
         return {"ok": False, "msg": str(e)}
 
 
-
 @app.post("/catalog/sync")
 def route_catalog_sync():
     threading.Thread(target=run_catalog_sync, daemon=True).start()
@@ -775,12 +1047,14 @@ def route_catalog_sync():
 def route_catalog_config(
     catalog_enabled: Optional[str] = Form(None),
     catalog_auto_sync: Optional[str] = Form(None),
+    catalog_mode: str = Form("strm"),
     catalog_max_episodes: int = Form(10),
     active_presets: List[str] = Form([])
 ):
     cfg = load_config()
     cfg["catalog_enabled"] = catalog_enabled == "on"
     cfg["catalog_auto_sync"] = catalog_auto_sync == "on"
+    cfg["catalog_mode"] = catalog_mode
     cfg["catalog_max_episodes_per_show"] = max(1, catalog_max_episodes)
     cfg["catalog_active_presets"] = active_presets
     save_config(cfg)
@@ -788,13 +1062,22 @@ def route_catalog_config(
 
 
 @app.post("/catalog/add-custom")
-def route_catalog_add_custom(show_title: str = Form(...)):
+def route_catalog_add_custom(
+    show_title: str = Form(...),
+    category: str = Form("Serien"),
+    is_movie: Optional[str] = Form(None)
+):
     name = show_title.strip()
     if name:
         cfg = load_config()
         custom = cfg.get("catalog_custom_shows", [])
-        if name not in custom:
-            custom.append(name)
+        exists = any((s == name if isinstance(s, str) else s.get("title") == name) for s in custom)
+        if not exists:
+            custom.append({
+                "title": name,
+                "category": category,
+                "is_movie": is_movie == "on"
+            })
             cfg["catalog_custom_shows"] = custom
             save_config(cfg)
     return RedirectResponse("/?tab=catalog", status_code=303)
@@ -803,10 +1086,11 @@ def route_catalog_add_custom(show_title: str = Form(...)):
 @app.post("/catalog/delete-custom")
 def route_catalog_delete_custom(show_title: str = Form(...)):
     cfg = load_config()
-    custom = [s for s in cfg.get("catalog_custom_shows", []) if s != show_title]
+    custom = [s for s in cfg.get("catalog_custom_shows", []) if (s != show_title and (not isinstance(s, dict) or s.get("title") != show_title))]
     cfg["catalog_custom_shows"] = custom
     save_config(cfg)
     return RedirectResponse("/?tab=catalog", status_code=303)
+
 
 @app.post("/settings")
 def update_settings(
@@ -815,6 +1099,7 @@ def update_settings(
     jellyfin_url: str = Form(""),
     jellyfin_api_key: str = Form(""),
     default_mode: str = Form("strm"),
+    catalog_mode: str = Form("strm"),
     use_proxy_in_strm: Optional[str] = Form(None),
     auto_cleanup_expired: Optional[str] = Form(None),
     sync_interval_hours: int = Form(12)
@@ -826,6 +1111,7 @@ def update_settings(
         "jellyfin_url": jellyfin_url.strip().rstrip("/"),
         "jellyfin_api_key": jellyfin_api_key.strip(),
         "default_mode": default_mode,
+        "catalog_mode": catalog_mode,
         "use_proxy_in_strm": use_proxy_in_strm == "on",
         "auto_cleanup_expired": auto_cleanup_expired == "on",
         "sync_interval_hours": max(1, sync_interval_hours)
@@ -839,6 +1125,8 @@ def route_import_show(
     show_title: str = Form(...),
     channel: str = Form(""),
     mode: str = Form("strm"),
+    category: str = Form("Serien"),
+    is_movie: Optional[str] = Form(None),
     subscribe: Optional[str] = Form(None)
 ):
     results = query_mediathek(show_title, channel=channel, size=100)
@@ -847,7 +1135,7 @@ def route_import_show(
         exact = results[:30]
     threading.Thread(
         target=import_mediathek_items,
-        args=(show_title, channel, exact, mode, subscribe == "on"),
+        args=(show_title, channel, exact, mode, subscribe == "on", category, is_movie == "on"),
         daemon=True
     ).start()
     return RedirectResponse("/?tab=library", status_code=303)
@@ -857,11 +1145,12 @@ def route_import_show(
 def route_import_url(
     url: str = Form(...),
     show_name: str = Form(""),
-    mode: str = Form("strm")
+    mode: str = Form("strm"),
+    category: str = Form("Eigene")
 ):
     threading.Thread(
         target=import_custom_url,
-        args=(url.strip(), show_name, mode),
+        args=(url.strip(), show_name, mode, category),
         daemon=True
     ).start()
     return RedirectResponse("/?tab=library", status_code=303)
@@ -876,30 +1165,27 @@ def upgrade_to_mp4(entry_id: str):
 
     def _job():
         cfg = load_config()
-        progress_state.update({"active": True, "percent": 15, "current": f"Upgrade: {entry['title']}", "done": 0, "total": 1})
+        progress_state.update({"active": True, "percent": 20, "current": f"MP4-Download: {entry['title']}", "done": 0, "total": 1})
         try:
-            base = Path(entry["base_path"])
-            mp4_file = base.with_suffix(".mp4")
-            ok = False
-            if entry.get("direct_url"):
-                ok = download_file_stream(entry["direct_url"], mp4_file)
-            if not ok and entry.get("page_url"):
-                cmd = ["yt-dlp", "-f", "best[ext=mp4]/best", "-o", str(mp4_file), entry["page_url"]]
-                res = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
-                ok = res.returncode == 0 and mp4_file.exists()
+            ok = download_single_entry_mp4(entry)
             if ok:
-                base.with_suffix(".strm").unlink(missing_ok=True)
                 st = load_state()
                 st["entries"][entry_id]["mode"] = "mp4"
-                st["entries"][entry_id]["file_path"] = str(mp4_file)
+                st["entries"][entry_id]["file_path"] = str(Path(entry["base_path"]).with_suffix(".mp4"))
                 save_state(st)
                 trigger_jellyfin_refresh(cfg)
-                progress_state["last_msg"] = f"Dauerhaft gespeichert: {entry['title']}"
+                progress_state["last_msg"] = f"Gespeichert: {entry['title']}"
         finally:
             progress_state["percent"] = 100
             progress_state["active"] = False
 
     threading.Thread(target=_job, daemon=True).start()
+    return RedirectResponse("/?tab=library", status_code=303)
+
+
+@app.post("/show/download-all")
+def route_show_download_all(show_name: str = Form(...)):
+    threading.Thread(target=run_show_download_all, args=(show_name.strip(),), daemon=True).start()
     return RedirectResponse("/?tab=library", status_code=303)
 
 
@@ -921,9 +1207,8 @@ def delete_entry(entry_id: str):
             base.with_suffix(suffix).unlink(missing_ok=True)
         base.with_name(base.stem + "-thumb.jpg").unlink(missing_ok=True)
 
-        # Prüfen, ob noch weitere Mediendateien in der Staffel/Sendung existieren
-        season_dir = base.parent
-        show_dir = season_dir.parent if season_dir.name == "Season 01" else season_dir
+        parent_dir = base.parent
+        show_dir = parent_dir.parent if parent_dir.name == "Season 01" else parent_dir
         if show_dir.exists():
             remaining = list(show_dir.glob("**/*.strm")) + list(show_dir.glob("**/*.mp4"))
             if not remaining:
@@ -938,7 +1223,6 @@ def delete_entry(entry_id: str):
 def delete_show(show_name: str = Form(...)):
     cfg = load_config()
     state = load_state()
-    media_root = Path(cfg.get("media_root", "/media"))
     removed_count = 0
     show_dirs_to_clean = set()
 
@@ -950,20 +1234,19 @@ def delete_show(show_name: str = Form(...)):
                 base.with_suffix(suffix).unlink(missing_ok=True)
             base.with_name(base.stem + "-thumb.jpg").unlink(missing_ok=True)
 
-            season_dir = base.parent
-            show_dir = season_dir.parent if season_dir.name == "Season 01" else season_dir
+            parent_dir = base.parent
+            show_dir = parent_dir.parent if parent_dir.name == "Season 01" else parent_dir
             if show_dir.exists():
                 show_dirs_to_clean.add(show_dir)
 
             del state["entries"][eid]
 
-    # Ganzen Serien-Ordner löschen
     for sdir in show_dirs_to_clean:
         shutil.rmtree(sdir, ignore_errors=True)
 
     save_state(state)
     trigger_jellyfin_refresh(cfg)
-    progress_state["last_msg"] = f"Sendung '{show_name}' und {removed_count} Folge(n) komplett gelöscht."
+    progress_state["last_msg"] = f"Gelöscht: {show_name} ({removed_count} Einträge)"
     return RedirectResponse("/?tab=library", status_code=303)
 
 
@@ -982,14 +1265,14 @@ def index(tab: str = "catalog", q: str = "", channel: str = ""):
     entries = list(state.get("entries", {}).values())
     subs = list(state.get("subscriptions", {}).values())
 
-    # Gruppierung nach Sendung für den Verlauf / Bibliotheksübersicht
     shows_map: Dict[str, dict] = {}
     for e in entries:
-        s_title = e.get("show") or "Unbekannte Sendung"
+        s_title = e.get("show") or "Unbekannt"
         if s_title not in shows_map:
             shows_map[s_title] = {
                 "title": s_title,
                 "channel": e.get("channel") or "Mediathek",
+                "category": e.get("category") or "Serien",
                 "episodes": [],
                 "latest_added": e.get("added_at") or 0,
                 "has_mp4": False,
@@ -1007,49 +1290,44 @@ def index(tab: str = "catalog", q: str = "", channel: str = ""):
     count_strm = sum(1 for e in entries if e.get("mode") != "mp4")
     count_mp4 = sum(1 for e in entries if e.get("mode") == "mp4")
 
-    
     # --- TAB: CATALOG ---
-    active_presets = set(cfg.get("catalog_active_presets", ["krimi", "doku", "satire"]))
+    active_presets = set(cfg.get("catalog_active_presets", ["filme", "krimi", "doku", "satire"]))
     custom_shows = cfg.get("catalog_custom_shows", [])
     max_eps = cfg.get("catalog_max_episodes_per_show", 10)
-
-    total_catalog_shows = 0
-    for p_id in active_presets:
-        if p_id in CATALOG_PRESETS:
-            total_catalog_shows += len(CATALOG_PRESETS[p_id]["shows"])
-    total_catalog_shows += len(custom_shows)
+    current_cat_mode = cfg.get("catalog_mode", "strm")
 
     catalog_cards_html = ""
     for p_id, p_info in CATALOG_PRESETS.items():
         is_checked = p_id in active_presets
         shows_list_str = ", ".join(s["title"] for s in p_info["shows"])
         catalog_cards_html += f"""
-        <div class="card" style="margin-bottom:12px; border-left: 4px solid {'#2563eb' if is_checked else '#374151'};">
-            <div class="card-head">
-                <label style="cursor:pointer; display:flex; align-items:center; gap:10px; font-size:1.05rem;">
-                    <input type="checkbox" name="active_presets" value="{p_id}" {'checked' if is_checked else ''} style="transform: scale(1.2);">
-                    <strong>{p_info['icon']} {html.escape(p_info['title'])}</strong>
-                    <span class="badge">{len(p_info['shows'])} Sendungen</span>
-                </label>
-            </div>
-            <p class="muted" style="margin: 6px 0 4px 28px;">{html.escape(p_info['description'])}</p>
-            <div class="muted" style="margin-left: 28px; font-size:0.82rem; color:#60a5fa;">Enthält: {html.escape(shows_list_str)}</div>
+        <div class="preset-row">
+            <label class="preset-label">
+                <input type="checkbox" name="active_presets" value="{p_id}" {'checked' if is_checked else ''}>
+                <strong>{html.escape(p_info['title'])}</strong>
+                <span class="cat-pill">{html.escape(p_info['category'])}</span>
+            </label>
+            <div class="shows-preview">{html.escape(shows_list_str)}</div>
         </div>
         """
 
-    custom_shows_rows = "".join(
-        f"""<tr>
-            <td><strong>{html.escape(s)}</strong></td>
+    custom_shows_rows = ""
+    for s in custom_shows:
+        title = s if isinstance(s, str) else s.get("title", "")
+        cat = "Serien" if isinstance(s, str) else s.get("category", "Serien")
+        is_m = False if isinstance(s, str) else s.get("is_movie", False)
+        custom_shows_rows += f"""<tr>
+            <td><strong>{html.escape(title)}</strong></td>
+            <td><span class="cat-pill">{html.escape(cat)}</span> {'(Film)' if is_m else ''}</td>
             <td style="text-align:right;">
                 <form method="post" action="/catalog/delete-custom" style="display:inline;">
-                    <input type="hidden" name="show_title" value="{html.escape(s)}">
-                    <button type="submit" class="danger" style="padding:4px 8px; font-size:0.8rem;">Entfernen</button>
+                    <input type="hidden" name="show_title" value="{html.escape(title)}">
+                    <button type="submit" class="btn-danger-sm">Löschen</button>
                 </form>
             </td>
         </tr>"""
-        for s in custom_shows
-    )
 
+    # --- TAB: SEARCH ---
     search_html = ""
     if tab == "search" and q.strip():
         try:
@@ -1065,40 +1343,51 @@ def index(tab: str = "catalog", q: str = "", channel: str = ""):
                 cards = ""
                 for (topic, ch), eps in grouped.items():
                     sample = eps[0]
-                    desc = html.escape((sample.get("description") or "")[:220])
+                    desc = html.escape((sample.get("description") or "")[:200])
                     cards += f"""
                     <div class="card">
                         <div class="card-head">
                             <div>
                                 <strong>{html.escape(topic)}</strong>
                                 <span class="badge">{html.escape(ch)}</span>
-                                <span class="badge ok">{len(eps)} Folgen</span>
+                                <span class="badge ok">{len(eps)} Einträge</span>
                             </div>
                             <form method="post" action="/import/show" class="inline-form">
                                 <input type="hidden" name="show_title" value="{html.escape(topic)}">
                                 <input type="hidden" name="channel" value="{html.escape(ch)}">
+                                <select name="category">
+                                    <option value="Serien">Ordner: Serien</option>
+                                    <option value="Filme">Ordner: Filme</option>
+                                    <option value="Dokus">Ordner: Dokus</option>
+                                    <option value="Satire-Talk">Ordner: Satire-Talk</option>
+                                    <option value="Kultur">Ordner: Kultur</option>
+                                    <option value="Kinder">Ordner: Kinder</option>
+                                </select>
                                 <select name="mode">
                                     <option value="strm" {'selected' if cfg['default_mode']=='strm' else ''}>STRM (0 MB)</option>
                                     <option value="mp4" {'selected' if cfg['default_mode']=='mp4' else ''}>MP4 Download</option>
                                 </select>
+                                <label class="chk"><input type="checkbox" name="is_movie"> Film</label>
                                 <label class="chk"><input type="checkbox" name="subscribe"> Abo</label>
-                                <button type="submit">Importieren</button>
+                                <button type="submit" class="btn">Importieren</button>
                             </form>
                         </div>
-                        <p class="muted">{desc}...</p>
+                        <p class="muted" style="margin-top:6px;">{desc}...</p>
                     </div>
                     """
                 search_html = cards
         except Exception as e:
-            search_html = f"<p class='err'>Fehler bei der Mediathek-Suche: {html.escape(str(e))}</p>"
+            search_html = f"<p class='err'>Fehler bei der Suche: {html.escape(str(e))}</p>"
 
+    # --- TAB: LIBRARY ---
     shows_cards_html = ""
     for s in sorted_shows:
         s_title = s["title"]
         s_chan = s["channel"]
+        s_cat = s.get("category", "Serien")
         eps = sorted(s["episodes"], key=lambda x: x.get("title", ""))
-        added_date = datetime.fromtimestamp(s["latest_added"]).strftime("%d.%m.%Y, %H:%M Uhr") if s["latest_added"] else "Unbekannt"
-        
+        added_date = datetime.fromtimestamp(s["latest_added"]).strftime("%d.%m.%Y, %H:%M") if s["latest_added"] else "-"
+
         badges = []
         if s["has_strm"]:
             badges.append('<span class="badge">STRM</span>')
@@ -1106,18 +1395,25 @@ def index(tab: str = "catalog", q: str = "", channel: str = ""):
             badges.append('<span class="badge ok">MP4</span>')
         badges_html = " ".join(badges)
 
+        download_all_btn = f'''
+            <form method="post" action="/show/download-all" style="display:inline; margin-right:4px;">
+                <input type="hidden" name="show_name" value="{html.escape(s_title)}">
+                <button type="submit" class="btn-sm" style="background:#2563eb;" title="Alle Folgen dieser Sendung herunterladen">⬇️ Staffel als MP4 laden</button>
+            </form>
+        ''' if s["has_strm"] else ""
+
         ep_rows = ""
         for ep in eps:
             ep_mode = '<span class="badge ok">MP4</span>' if ep.get("mode") == "mp4" else '<span class="badge">STRM</span>'
             up_btn = f'''<form method="post" action="/upgrade/{ep['id']}" style="display:inline;">
-                        <button type="submit" style="padding:4px 8px; font-size:0.8rem;">Als MP4 speichern</button>
+                        <button type="submit" class="btn-sm">Als MP4 laden</button>
                     </form>''' if ep.get("mode") == "strm" else ""
-            del_btn = f'''<form method="post" action="/delete/{ep['id']}" style="display:inline;" onsubmit="return confirm('Folge wirklich löschen?');">
-                    <button type="submit" class="danger" style="padding:4px 8px; font-size:0.8rem;">Löschen</button>
+            del_btn = f'''<form method="post" action="/delete/{ep['id']}" style="display:inline;" onsubmit="return confirm('Eintrag löschen?');">
+                    <button type="submit" class="btn-danger-sm">Löschen</button>
                 </form>'''
             ep_rows += f'''
                 <tr>
-                    <td style="font-size:0.9rem;">{html.escape(ep.get('title') or 'Unbenannte Folge')}</td>
+                    <td style="font-size:0.9rem;">{html.escape(ep.get('title') or 'Unbenannt')}</td>
                     <td>{ep_mode}</td>
                     <td class="muted" style="font-size:0.85rem;">{html.escape(ep.get('aired') or '-')}</td>
                     <td style="text-align:right;">{up_btn} {del_btn}</td>
@@ -1125,38 +1421,36 @@ def index(tab: str = "catalog", q: str = "", channel: str = ""):
             '''
 
         shows_cards_html += f'''
-        <div class="card" style="margin-bottom:16px;">
-            <div class="card-head" style="margin-bottom:8px;">
+        <div class="card" style="margin-bottom:12px;">
+            <div class="card-head">
                 <div>
-                    <strong style="font-size:1.15rem;">{html.escape(s_title)}</strong>
+                    <strong style="font-size:1.05rem;">{html.escape(s_title)}</strong>
                     <span class="badge">{html.escape(s_chan)}</span>
-                    <span class="badge ok">{len(eps)} Folge{'n' if len(eps)!=1 else ''}</span>
+                    <span class="cat-pill">{html.escape(s_cat)}</span>
+                    <span class="badge ok">{len(eps)}</span>
                     {badges_html}
-                    <div class="muted" style="margin-top:4px; font-size:0.82rem;">Importiert / Zuletzt aktualisiert: {added_date}</div>
+                    <span class="muted" style="margin-left:10px; font-size:0.8rem;">{added_date}</span>
                 </div>
-                <div class="inline-form">
-                    <form method="post" action="/delete/show" onsubmit="return confirm('Möchtest du die gesamte Sendung \"{html.escape(s_title)}\" inklusive aller {len(eps)} Mediendateien und Cover wirklich vollständig löschen?');">
+                <div>
+                    {download_all_btn}
+                    <form method="post" action="/delete/show" style="display:inline;" onsubmit="return confirm('Kompletten Eintrag \"{html.escape(s_title)}\" löschen?');">
                         <input type="hidden" name="show_name" value="{html.escape(s_title)}">
-                        <button type="submit" class="danger">🗑️ Ganze Sendung löschen</button>
+                        <button type="submit" class="btn-danger-sm">Löschen</button>
                     </form>
                 </div>
             </div>
-            <details style="margin-top:10px; background:#12141a; border-radius:6px; padding:8px 12px; border:1px solid #232731;">
-                <summary style="cursor:pointer; font-weight:500; color:#9ca3af; outline:none; user-select:none;">
-                    Folgen anzeigen & einzeln verwalten ({len(eps)}) ▾
-                </summary>
-                <table style="margin-top:10px; width:100%;">
+            <details style="margin-top:8px;">
+                <summary class="muted" style="cursor:pointer; font-size:0.85rem;">Einträge anzeigen ({len(eps)}) ▾</summary>
+                <table style="margin-top:8px; width:100%;">
                     <thead>
                         <tr>
-                            <th>Titel der Folge</th>
-                            <th>Typ</th>
-                            <th>Ausstrahlung</th>
+                            <th>Titel</th>
+                            <th>Modus</th>
+                            <th>Datum</th>
                             <th style="text-align:right;">Aktion</th>
                         </tr>
                     </thead>
-                    <tbody>
-                        {ep_rows}
-                    </tbody>
+                    <tbody>{ep_rows}</tbody>
                 </table>
             </details>
         </div>
@@ -1165,8 +1459,17 @@ def index(tab: str = "catalog", q: str = "", channel: str = ""):
     sub_rows = "".join(
         f'''<tr>
             <td><strong>{html.escape(s['show'])}</strong> ({html.escape(s.get('channel',''))})</td>
+            <td><span class="cat-pill">{html.escape(s.get('category','Serien'))}</span></td>
             <td>{html.escape(s.get('mode','strm').upper())}</td>
-            <td><form method="post" action="/sub/delete/{s['id']}"><button type="submit" class="danger" style="padding:4px 8px; font-size:0.8rem;">Abo beenden</button></form></td>
+            <td style="text-align:right;">
+                <form method="post" action="/sub/delete/{s['id']}" style="display:inline;">
+                    <button type="submit" class="btn-danger-sm">Abo beenden</button>
+                </form>
+                <form method="post" action="/show/download-all" style="display:inline; margin-left:6px;">
+                    <input type="hidden" name="show_name" value="{html.escape(s['show'])}">
+                    <button type="submit" class="btn-sm" style="background:#2563eb;">⬇️ Ganze Staffel als MP4 laden</button>
+                </form>
+            </td>
         </tr>'''
         for s in subs
     )
@@ -1176,169 +1479,193 @@ def index(tab: str = "catalog", q: str = "", channel: str = ""):
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Mediathek-STRM</title>
+<title>Mediathek</title>
 <style>
-  body {{ font-family: system-ui, sans-serif; background: #101216; color: #e5e7eb; margin: 0; padding: 20px; }}
-  .nav {{ display: flex; gap: 10px; margin-bottom: 20px; flex-wrap: wrap; border-bottom: 1px solid #262a33; padding-bottom: 12px; }}
-  .nav a {{ color: #9ca3af; text-decoration: none; padding: 8px 14px; border-radius: 6px; font-weight: 500; }}
+  body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background: #0f1115; color: #d1d5db; margin: 0; padding: 18px; line-height: 1.4; }}
+  .nav {{ display: flex; gap: 8px; margin-bottom: 18px; border-bottom: 1px solid #232730; padding-bottom: 10px; flex-wrap: wrap; }}
+  .nav a {{ color: #9ca3af; text-decoration: none; padding: 6px 12px; border-radius: 5px; font-weight: 500; font-size: 0.92rem; }}
   .nav a.active {{ background: #2563eb; color: #fff; }}
-  input, select {{ background: #1c2028; border: 1px solid #323846; color: #fff; padding: 8px 10px; border-radius: 6px; }}
-  button {{ background: #2563eb; color: #fff; border: none; padding: 8px 14px; border-radius: 6px; cursor: pointer; font-weight: 500; }}
-  button.danger {{ background: #b91c1c; }}
-  .card {{ background: #171a21; border: 1px solid #262a33; border-radius: 8px; padding: 14px; margin-bottom: 12px; }}
-  .card-head {{ display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; }}
+  input, select {{ background: #161920; border: 1px solid #2e3440; color: #fff; padding: 6px 10px; border-radius: 5px; font-size: 0.9rem; }}
+  .btn {{ background: #2563eb; color: #fff; border: none; padding: 6px 12px; border-radius: 5px; cursor: pointer; font-weight: 500; font-size: 0.9rem; }}
+  .btn-sm {{ background: #374151; color: #fff; border: none; padding: 4px 8px; border-radius: 4px; cursor: pointer; font-size: 0.8rem; }}
+  .btn-danger-sm {{ background: #991b1b; color: #fff; border: none; padding: 4px 8px; border-radius: 4px; cursor: pointer; font-size: 0.8rem; }}
+  .btn-sync {{ background: #15803d; color: #fff; border: none; padding: 8px 16px; border-radius: 5px; cursor: pointer; font-weight: 600; font-size: 0.95rem; }}
+  .card {{ background: #14171e; border: 1px solid #222630; border-radius: 6px; padding: 12px; margin-bottom: 10px; }}
+  .card-head {{ display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }}
   .inline-form {{ display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }}
-  .badge {{ background: #374151; color: #e5e7eb; padding: 2px 8px; border-radius: 4px; font-size: 0.8rem; margin-left: 6px; }}
+  .badge {{ background: #2a303c; color: #9ca3af; padding: 2px 6px; border-radius: 4px; font-size: 0.78rem; }}
   .badge.ok {{ background: #14532d; color: #86efac; }}
-  .muted {{ color: #9ca3af; font-size: 0.88rem; }}
-  .err {{ color: #f87171; }}
-  .chk {{ font-size: 0.85rem; display: flex; align-items: center; gap: 4px; }}
-  table {{ width: 100%; border-collapse: collapse; background: #171a21; border-radius: 8px; overflow: hidden; }}
-  th, td {{ padding: 10px 12px; border-bottom: 1px solid #262a33; text-align: left; }}
-  th {{ background: #1f242d; font-size: 0.8rem; text-transform: uppercase; color: #9ca3af; }}
-  .progress-wrap {{ display: none; background: #171a21; border: 1px solid #2563eb; padding: 12px; border-radius: 8px; margin-bottom: 16px; }}
-  .bar-bg {{ background: #262a33; height: 10px; border-radius: 5px; overflow: hidden; margin-top: 6px; }}
+  .cat-pill {{ background: #1e3a5f; color: #93c5fd; padding: 2px 6px; border-radius: 4px; font-size: 0.78rem; }}
+  .muted {{ color: #6b7280; font-size: 0.85rem; }}
+  .err {{ color: #ef4444; }}
+  .chk {{ font-size: 0.85rem; display: flex; align-items: center; gap: 5px; cursor: pointer; }}
+  table {{ width: 100%; border-collapse: collapse; background: #14171e; border-radius: 6px; overflow: hidden; }}
+  th, td {{ padding: 8px 10px; border-bottom: 1px solid #222630; text-align: left; font-size: 0.88rem; }}
+  th {{ background: #1a1e27; font-size: 0.78rem; text-transform: uppercase; color: #9ca3af; }}
+  .progress-wrap {{ display: none; background: #14171e; border: 1px solid #2563eb; padding: 10px; border-radius: 6px; margin-bottom: 14px; font-size: 0.88rem; }}
+  .bar-bg {{ background: #222630; height: 8px; border-radius: 4px; overflow: hidden; margin-top: 6px; }}
   .bar-fill {{ background: #2563eb; height: 100%; width: 0%; transition: width 0.3s; }}
-  .form-grid {{ display: grid; gap: 12px; max-width: 600px; }}
-  .form-grid label {{ display: flex; flex-direction: column; gap: 4px; font-size: 0.9rem; }}
+  .form-grid {{ display: grid; gap: 10px; max-width: 550px; }}
+  .form-grid label {{ display: flex; flex-direction: column; gap: 4px; font-size: 0.88rem; }}
+  .preset-row {{ display: flex; align-items: center; justify-content: space-between; padding: 8px 10px; border-bottom: 1px solid #1f232b; gap: 12px; }}
+  .preset-row:last-child {{ border-bottom: none; }}
+  .preset-label {{ display: flex; align-items: center; gap: 8px; font-size: 0.92rem; cursor: pointer; min-width: 220px; }}
+  .shows-preview {{ font-size: 0.8rem; color: #6b7280; text-align: right; }}
 </style>
 </head>
 <body>
   <div class="nav">
-    <a href="/?tab=catalog" class="{'active' if tab=='catalog' else ''}">✨ Auto-Katalog (TV)</a>
-    <a href="/?tab=search" class="{'active' if tab=='search' else ''}">Mediathek-Suche</a>
+    <a href="/?tab=catalog" class="{'active' if tab=='catalog' else ''}">Katalog (TV)</a>
+    <a href="/?tab=search" class="{'active' if tab=='search' else ''}">Suche</a>
     <a href="/?tab=url" class="{'active' if tab=='url' else ''}">Eigene URL</a>
-    <a href="/?tab=library" class="{'active' if tab=='library' else ''}">Verlauf & Bibliothek ({len(sorted_shows)})</a>
+    <a href="/?tab=library" class="{'active' if tab=='library' else ''}">Bibliothek ({len(sorted_shows)})</a>
     <a href="/?tab=settings" class="{'active' if tab=='settings' else ''}">Einstellungen</a>
   </div>
 
   <div id="progressBox" class="progress-wrap">
-    <div id="progressText">Verarbeitung läuft...</div>
+    <div id="progressText">Verarbeitung...</div>
     <div class="bar-bg"><div id="progressFill" class="bar-fill"></div></div>
   </div>
 
-  
   {f'''
-  <div class="banner">
-    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:16px;">
+  <div class="card" style="margin-bottom:14px;">
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
       <div>
-        <h2 style="margin:0 0 6px 0; font-size:1.35rem;">📺 Automatischer Katalog für Smart-TV & Apps</h2>
-        <p style="margin:0; color:#bfdbfe; font-size:0.92rem; max-width:700px;">
-          Befüllt deine Jellyfin-Bibliothek automatisch mit den beliebtesten Mediathek-Sendungen als schlanke <strong>0-MB-STRM-Dateien</strong>. 
-          Auf dem Fernseher (Android TV, Fire TV, Apple TV) und in Apps (Moonfin) kannst du sofort mit der <strong>Fernbedienung stöbern und suchen</strong>!
-        </p>
+        <strong>TV-Katalog Synchronisation</strong>
+        <div class="muted">Aktualisiert die gewählten Rubriken direkt in die getrennten Medienordner.</div>
       </div>
       <form method="post" action="/catalog/sync">
-        <button type="submit" class="success">🚀 Katalog jetzt aktualisieren</button>
+        <button type="submit" class="btn-sync">Katalog jetzt abgleichen</button>
       </form>
     </div>
   </div>
 
   <form method="post" action="/catalog/config">
-    <div class="card" style="margin-bottom:16px;">
-      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
-        <div style="display:flex; gap:16px; align-items:center; flex-wrap:wrap;">
-          <label class="chk" style="font-size:0.95rem;">
-            <input type="checkbox" name="catalog_enabled" {'checked' if cfg.get('catalog_enabled', True) else ''}> <strong>Auto-Katalog aktiv</strong>
+    <div class="card" style="margin-bottom:14px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+        <div style="display:flex; gap:14px; align-items:center; flex-wrap:wrap;">
+          <label class="chk">
+            <input type="checkbox" name="catalog_enabled" {'checked' if cfg.get('catalog_enabled', True) else ''}> Aktiv
           </label>
-          <label class="chk" style="font-size:0.95rem;">
-            <input type="checkbox" name="catalog_auto_sync" {'checked' if cfg.get('catalog_auto_sync', True) else ''}> Regelmäßig im Hintergrund aktualisieren
+          <label class="chk">
+            <input type="checkbox" name="catalog_auto_sync" {'checked' if cfg.get('catalog_auto_sync', True) else ''}> Regelmäßig im Hintergrund abgleichen
           </label>
         </div>
         <div class="inline-form">
-          <label style="font-size:0.9rem;">Max. Folgen pro Sendung:
-            <input type="number" name="catalog_max_episodes" value="{max_eps}" min="1" max="50" style="width:70px;">
+          <label style="font-size:0.85rem;">Import-Typ:
+            <select name="catalog_mode">
+              <option value="strm" {'selected' if current_cat_mode=='strm' else ''}>STRM (0 MB Stream)</option>
+              <option value="mp4" {'selected' if current_cat_mode=='mp4' else ''}>MP4 Download (Offline)</option>
+            </select>
           </label>
-          <button type="submit">Konfiguration speichern</button>
+          <label style="font-size:0.85rem;">Max. Folgen:
+            <input type="number" name="catalog_max_episodes" value="{max_eps}" min="1" max="50" style="width:55px;">
+          </label>
+          <button type="submit" class="btn">Speichern</button>
         </div>
       </div>
     </div>
 
-    <h3 style="margin: 20px 0 10px 0;">📦 Kuratierte Themen-Pakete (Klick zum Aktivieren)</h3>
-    {catalog_cards_html}
-
-    <div style="text-align:right; margin-top:12px; margin-bottom:24px;">
-      <button type="submit">Ausgewählte Pakete speichern</button>
+    <div class="card" style="padding:4px 0; margin-bottom:16px;">
+      {catalog_cards_html}
+    </div>
+    <div style="text-align:right; margin-bottom:20px;">
+      <button type="submit" class="btn">Auswahl speichern</button>
     </div>
   </form>
 
-  <h3 style="margin-top:28px;">➕ Eigene Wunsch-Sendungen für den automatischen TV-Katalog</h3>
+  <h4 style="margin:18px 0 8px 0;">Eigene Sendungen zum Katalog hinzufügen</h4>
   <div class="card">
-    <p class="muted">Trage hier Sendungsnamen ein, die Mediathek-STRM automatisch für deinen Fernseher spiegeln soll (z. B. "Die Rosenheim-Cops" oder "Markus Lanz"):</p>
-    <form method="post" action="/catalog/add-custom" class="inline-form" style="margin-bottom:14px;">
-      <input type="text" name="show_title" placeholder="Name der Sendung..." style="min-width:320px;" required>
-      <button type="submit">Zur Katalog-Automatik hinzufügen</button>
+    <form method="post" action="/catalog/add-custom" class="inline-form" style="margin-bottom:10px;">
+      <input type="text" name="show_title" placeholder="Titel (z. B. Die Rosenheim-Cops)..." style="min-width:240px;" required>
+      <select name="category">
+        <option value="Serien">Ordner: Serien</option>
+        <option value="Filme">Ordner: Filme</option>
+        <option value="Dokus">Ordner: Dokus</option>
+        <option value="Satire-Talk">Ordner: Satire-Talk</option>
+        <option value="Kultur">Ordner: Kultur</option>
+        <option value="Kinder">Ordner: Kinder</option>
+      </select>
+      <label class="chk"><input type="checkbox" name="is_movie"> Einzelner Film</label>
+      <button type="submit" class="btn">Hinzufügen</button>
     </form>
     {f"""
     <table>
-      <thead><tr><th>Eigene Sendung</th><th style="text-align:right;">Aktion</th></tr></thead>
+      <thead><tr><th>Titel</th><th>Zielordner</th><th style="text-align:right;">Aktion</th></tr></thead>
       <tbody>{custom_shows_rows}</tbody>
     </table>
-    """ if custom_shows else "<p class='muted'>Noch keine eigenen Sendungen hinzugefügt.</p>"}
+    """ if custom_shows else "<span class='muted'>Keine eigenen Sendungen hinterlegt.</span>"}
   </div>
   ''' if tab == 'catalog' else ''}
 
   {f'''
-  <form method="get" action="/" class="inline-form" style="margin-bottom:20px;">
+  <form method="get" action="/" class="inline-form" style="margin-bottom:14px;">
     <input type="hidden" name="tab" value="search">
-    <input type="text" name="q" value="{html.escape(q)}" placeholder="Serie, Doku oder Sendung (z. B. Feuer & Flamme, Terra X)..." style="min-width:300px;" required>
-    <input type="text" name="channel" value="{html.escape(channel)}" placeholder="Sender optional (ARD, ZDF, ARTE.DE...)">
-    <button type="submit">Suchen</button>
+    <input type="text" name="q" value="{html.escape(q)}" placeholder="Titel, Doku oder Sendung..." style="min-width:280px;" required>
+    <input type="text" name="channel" value="{html.escape(channel)}" placeholder="Sender optional">
+    <button type="submit" class="btn">Suchen</button>
   </form>
   {search_html}
   ''' if tab == 'search' else ''}
 
   {f'''
   <div class="card">
-    <p class="muted">Manueller Import über öffentliche URLs oder Playlists (yt-dlp). Kein DRM-Support; die Verantwortung für die gewählte Quelle liegt beim Nutzer.</p>
     <form method="post" action="/import/url" class="form-grid">
-      <label>URL (Playlist oder Einzelvideo)
+      <label>URL (Einzelvideo oder Playlist)
         <input type="url" name="url" placeholder="https://..." required>
       </label>
-      <label>Serien-/Ordnername in Jellyfin (optional)
-        <input type="text" name="show_name" placeholder="Leer = Titel der Quelle">
+      <label>Zielordner
+        <select name="category">
+          <option value="Serien">Serien</option>
+          <option value="Filme">Filme</option>
+          <option value="Dokus">Dokus</option>
+          <option value="Eigene">Eigene</option>
+        </select>
+      </label>
+      <label>Titel (optional)
+        <input type="text" name="show_name" placeholder="Leer = Automatisch">
       </label>
       <label>Modus
         <select name="mode">
-          <option value="strm">STRM (0 MB Speicher, Proxy-Stream)</option>
-          <option value="mp4">MP4 Download (lokal speichern)</option>
+          <option value="strm">STRM (0 MB Stream)</option>
+          <option value="mp4">MP4 Download</option>
         </select>
       </label>
-      <button type="submit">Import starten</button>
+      <button type="submit" class="btn">Importieren</button>
     </form>
   </div>
   ''' if tab == 'url' else ''}
 
   {f'''
-  <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:20px; background:#171a21; border:1px solid #262a33; border-radius:8px; padding:12px 16px;">
-    <div style="display:flex; gap:16px; flex-wrap:wrap; align-items:center;">
-      <span>📺 <strong>{len(sorted_shows)}</strong> <span class="muted">Sendung{'en' if len(sorted_shows)!=1 else ''}</span></span>
-      <span>🎬 <strong>{len(entries)}</strong> <span class="muted">Folgen ({count_strm} STRM / {count_mp4} MP4)</span></span>
-      <span>🔔 <strong>{len(subs)}</strong> <span class="muted">Aktive{'s' if len(subs)==1 else ''} Abo{'s' if len(subs)!=1 else ''}</span></span>
+  <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px; background:#14171e; border:1px solid #222630; border-radius:6px; padding:10px 14px;">
+    <div style="display:flex; gap:14px; flex-wrap:wrap; align-items:center; font-size:0.88rem;">
+      <span><strong>{len(sorted_shows)}</strong> Sendungen / Filme</span>
+      <span><strong>{len(entries)}</strong> Einträge ({count_strm} STRM / {count_mp4} MP4)</span>
+      <span><strong>{len(subs)}</strong> Abos</span>
     </div>
     <form method="post" action="/api/refresh-jellyfin" class="inline-form">
-      <button type="submit" style="background:#374151; font-size:0.85rem;">🔄 Jellyfin jetzt aktualisieren</button>
+      <button type="submit" class="btn-sm">Jellyfin Sync</button>
     </form>
   </div>
 
   {f"""
-  <h3 style="margin-top:20px;">Aktive Abos ({len(subs)})</h3>
-  <table style="margin-bottom:24px;">
-    <thead><tr><th>Sendung</th><th>Modus</th><th style="text-align:right;">Aktion</th></tr></thead>
+  <h4 style="margin:16px 0 8px 0;">Abos ({len(subs)})</h4>
+  <table style="margin-bottom:18px;">
+    <thead><tr><th>Titel</th><th>Ordner</th><th>Typ</th><th style="text-align:right;">Aktion</th></tr></thead>
     <tbody>{sub_rows}</tbody>
   </table>
   """ if subs else ""}
 
-  <h3 style="margin-top:20px; margin-bottom:12px;">Import-Verlauf & Sendungen</h3>
-  {shows_cards_html or '<div class="card"><p class="muted">Noch keine Sendungen importiert. Nutze die Suche oder Eigene URL, um Inhalte hinzuzufügen.</p></div>'}
+  <h4 style="margin:16px 0 8px 0;">Bestand</h4>
+  {shows_cards_html or '<div class="card"><span class="muted">Noch keine Einträge vorhanden.</span></div>'}
   ''' if tab == 'library' else ''}
 
   {f'''
   <form method="post" action="/settings" class="form-grid">
-    <label>Container-Medienpfad
+    <label>Medienpfad (Container)
       <input type="text" name="media_root" value="{html.escape(cfg['media_root'])}">
     </label>
-    <label>Erreichbare Basis-URL dieses Containers (für .strm Proxy)
+    <label>Basis-URL (Container)
       <input type="text" name="base_url" value="{html.escape(cfg['base_url'])}">
     </label>
     <label>Jellyfin URL
@@ -1347,20 +1674,26 @@ def index(tab: str = "catalog", q: str = "", channel: str = ""):
     <label>Jellyfin API-Key
       <input type="text" name="jellyfin_api_key" value="{html.escape(cfg['jellyfin_api_key'])}">
     </label>
-    <label>Standard-Modus
+    <label>Standard-Modus Suche/Import
       <select name="default_mode">
-        <option value="strm" {'selected' if cfg['default_mode']=='strm' else ''}>STRM</option>
+        <option value="strm" {'selected' if cfg['default_mode']=='strm' else ''}>STRM (0 MB)</option>
         <option value="mp4" {'selected' if cfg['default_mode']=='mp4' else ''}>MP4 Download</option>
       </select>
     </label>
-    <label>Abo-Sync Intervall (Stunden)
+    <label>Standard-Modus Auto-Katalog
+      <select name="catalog_mode">
+        <option value="strm" {'selected' if cfg.get('catalog_mode','strm')=='strm' else ''}>STRM (0 MB Stream)</option>
+        <option value="mp4" {'selected' if cfg.get('catalog_mode','strm')=='mp4' else ''}>MP4 Download</option>
+      </select>
+    </label>
+    <label>Sync-Intervall (Stunden)
       <input type="number" name="sync_interval_hours" value="{cfg['sync_interval_hours']}" min="1">
     </label>
-    <label class="chk"><input type="checkbox" name="use_proxy_in_strm" {'checked' if cfg.get('use_proxy_in_strm') else ''}> Proxy-Redirect in .strm nutzen (empfohlen)</label>
-    <label class="chk"><input type="checkbox" name="auto_cleanup_expired" {'checked' if cfg.get('auto_cleanup_expired') else ''}> Depublizierte .strm-Dateien automatisch entfernen</label>
-    <div class="inline-form">
-      <button type="submit">Speichern</button>
-      <button type="button" onclick="testJF()">Jellyfin testen</button>
+    <label class="chk"><input type="checkbox" name="use_proxy_in_strm" {'checked' if cfg.get('use_proxy_in_strm') else ''}> Proxy-Redirect in .strm</label>
+    <label class="chk"><input type="checkbox" name="auto_cleanup_expired" {'checked' if cfg.get('auto_cleanup_expired') else ''}> Abgelaufene .strm automatisch löschen</label>
+    <div class="inline-form" style="margin-top:8px;">
+      <button type="submit" class="btn">Speichern</button>
+      <button type="button" class="btn-sm" onclick="testJF()">Jellyfin testen</button>
       <span id="jfResult" class="muted"></span>
     </div>
   </form>
