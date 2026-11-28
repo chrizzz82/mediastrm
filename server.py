@@ -721,8 +721,16 @@ def upgrade_to_mp4(entry_id: str):
     return RedirectResponse("/?tab=library", status_code=303)
 
 
+@app.post("/api/refresh-jellyfin")
+def route_refresh_jellyfin():
+    cfg = load_config()
+    trigger_jellyfin_refresh(cfg)
+    return RedirectResponse("/?tab=library", status_code=303)
+
+
 @app.post("/delete/{entry_id}")
 def delete_entry(entry_id: str):
+    cfg = load_config()
     state = load_state()
     entry = state["entries"].pop(entry_id, None)
     if entry:
@@ -730,8 +738,50 @@ def delete_entry(entry_id: str):
         for suffix in (".strm", ".mp4", ".nfo", ".de.srt", ".de.vtt"):
             base.with_suffix(suffix).unlink(missing_ok=True)
         base.with_name(base.stem + "-thumb.jpg").unlink(missing_ok=True)
+
+        # Prüfen, ob noch weitere Mediendateien in der Staffel/Sendung existieren
+        season_dir = base.parent
+        show_dir = season_dir.parent if season_dir.name == "Season 01" else season_dir
+        if show_dir.exists():
+            remaining = list(show_dir.glob("**/*.strm")) + list(show_dir.glob("**/*.mp4"))
+            if not remaining:
+                shutil.rmtree(show_dir, ignore_errors=True)
+
         save_state(state)
-        trigger_jellyfin_refresh(load_config())
+        trigger_jellyfin_refresh(cfg)
+    return RedirectResponse("/?tab=library", status_code=303)
+
+
+@app.post("/delete/show")
+def delete_show(show_name: str = Form(...)):
+    cfg = load_config()
+    state = load_state()
+    media_root = Path(cfg.get("media_root", "/media"))
+    removed_count = 0
+    show_dirs_to_clean = set()
+
+    for eid, entry in list(state.get("entries", {}).items()):
+        if entry.get("show") == show_name:
+            removed_count += 1
+            base = Path(entry.get("base_path", ""))
+            for suffix in (".strm", ".mp4", ".nfo", ".de.srt", ".de.vtt"):
+                base.with_suffix(suffix).unlink(missing_ok=True)
+            base.with_name(base.stem + "-thumb.jpg").unlink(missing_ok=True)
+
+            season_dir = base.parent
+            show_dir = season_dir.parent if season_dir.name == "Season 01" else season_dir
+            if show_dir.exists():
+                show_dirs_to_clean.add(show_dir)
+
+            del state["entries"][eid]
+
+    # Ganzen Serien-Ordner löschen
+    for sdir in show_dirs_to_clean:
+        shutil.rmtree(sdir, ignore_errors=True)
+
+    save_state(state)
+    trigger_jellyfin_refresh(cfg)
+    progress_state["last_msg"] = f"Sendung '{show_name}' und {removed_count} Folge(n) komplett gelöscht."
     return RedirectResponse("/?tab=library", status_code=303)
 
 
@@ -749,6 +799,31 @@ def index(tab: str = "search", q: str = "", channel: str = ""):
     state = load_state()
     entries = list(state.get("entries", {}).values())
     subs = list(state.get("subscriptions", {}).values())
+
+    # Gruppierung nach Sendung für den Verlauf / Bibliotheksübersicht
+    shows_map: Dict[str, dict] = {}
+    for e in entries:
+        s_title = e.get("show") or "Unbekannte Sendung"
+        if s_title not in shows_map:
+            shows_map[s_title] = {
+                "title": s_title,
+                "channel": e.get("channel") or "Mediathek",
+                "episodes": [],
+                "latest_added": e.get("added_at") or 0,
+                "has_mp4": False,
+                "has_strm": False
+            }
+        shows_map[s_title]["episodes"].append(e)
+        if (e.get("added_at") or 0) > shows_map[s_title]["latest_added"]:
+            shows_map[s_title]["latest_added"] = e.get("added_at") or 0
+        if e.get("mode") == "mp4":
+            shows_map[s_title]["has_mp4"] = True
+        else:
+            shows_map[s_title]["has_strm"] = True
+
+    sorted_shows = sorted(shows_map.values(), key=lambda x: x["latest_added"], reverse=True)
+    count_strm = sum(1 for e in entries if e.get("mode") != "mp4")
+    count_mp4 = sum(1 for e in entries if e.get("mode") == "mp4")
 
     search_html = ""
     if tab == "search" and q.strip():
@@ -792,32 +867,82 @@ def index(tab: str = "search", q: str = "", channel: str = ""):
         except Exception as e:
             search_html = f"<p class='err'>Fehler bei der Mediathek-Suche: {html.escape(str(e))}</p>"
 
-    lib_rows = ""
-    for e in sorted(entries, key=lambda x: x.get("added_at", 0), reverse=True):
-        mode_badge = '<span class="badge ok">MP4</span>' if e["mode"] == "mp4" else '<span class="badge">STRM</span>'
-        upgrade_btn = (
-            f'<form method="post" action="/upgrade/{e["id"]}" style="display:inline;"><button type="submit">Als MP4 speichern</button></form>'
-            if e["mode"] == "strm" else ""
-        )
-        lib_rows += f"""
-        <tr>
-            <td><strong>{html.escape(e['show'])}</strong><br><span class="muted">{html.escape(e['title'])}</span></td>
-            <td>{html.escape(e.get('channel',''))}</td>
-            <td>{mode_badge}</td>
-            <td>{html.escape(e.get('aired',''))}</td>
-            <td>
-                {upgrade_btn}
-                <form method="post" action="/delete/{e['id']}" style="display:inline;"><button type="submit" class="danger">Löschen</button></form>
-            </td>
-        </tr>
-        """
+    shows_cards_html = ""
+    for s in sorted_shows:
+        s_title = s["title"]
+        s_chan = s["channel"]
+        eps = sorted(s["episodes"], key=lambda x: x.get("title", ""))
+        added_date = datetime.fromtimestamp(s["latest_added"]).strftime("%d.%m.%Y, %H:%M Uhr") if s["latest_added"] else "Unbekannt"
+        
+        badges = []
+        if s["has_strm"]:
+            badges.append('<span class="badge">STRM</span>')
+        if s["has_mp4"]:
+            badges.append('<span class="badge ok">MP4</span>')
+        badges_html = " ".join(badges)
+
+        ep_rows = ""
+        for ep in eps:
+            ep_mode = '<span class="badge ok">MP4</span>' if ep.get("mode") == "mp4" else '<span class="badge">STRM</span>'
+            up_btn = f'''<form method="post" action="/upgrade/{ep['id']}" style="display:inline;">
+                        <button type="submit" style="padding:4px 8px; font-size:0.8rem;">Als MP4 speichern</button>
+                    </form>''' if ep.get("mode") == "strm" else ""
+            del_btn = f'''<form method="post" action="/delete/{ep['id']}" style="display:inline;" onsubmit="return confirm('Folge wirklich löschen?');">
+                    <button type="submit" class="danger" style="padding:4px 8px; font-size:0.8rem;">Löschen</button>
+                </form>'''
+            ep_rows += f'''
+                <tr>
+                    <td style="font-size:0.9rem;">{html.escape(ep.get('title') or 'Unbenannte Folge')}</td>
+                    <td>{ep_mode}</td>
+                    <td class="muted" style="font-size:0.85rem;">{html.escape(ep.get('aired') or '-')}</td>
+                    <td style="text-align:right;">{up_btn} {del_btn}</td>
+                </tr>
+            '''
+
+        shows_cards_html += f'''
+        <div class="card" style="margin-bottom:16px;">
+            <div class="card-head" style="margin-bottom:8px;">
+                <div>
+                    <strong style="font-size:1.15rem;">{html.escape(s_title)}</strong>
+                    <span class="badge">{html.escape(s_chan)}</span>
+                    <span class="badge ok">{len(eps)} Folge{'n' if len(eps)!=1 else ''}</span>
+                    {badges_html}
+                    <div class="muted" style="margin-top:4px; font-size:0.82rem;">Importiert / Zuletzt aktualisiert: {added_date}</div>
+                </div>
+                <div class="inline-form">
+                    <form method="post" action="/delete/show" onsubmit="return confirm('Möchtest du die gesamte Sendung \"{html.escape(s_title)}\" inklusive aller {len(eps)} Mediendateien und Cover wirklich vollständig löschen?');">
+                        <input type="hidden" name="show_name" value="{html.escape(s_title)}">
+                        <button type="submit" class="danger">🗑️ Ganze Sendung löschen</button>
+                    </form>
+                </div>
+            </div>
+            <details style="margin-top:10px; background:#12141a; border-radius:6px; padding:8px 12px; border:1px solid #232731;">
+                <summary style="cursor:pointer; font-weight:500; color:#9ca3af; outline:none; user-select:none;">
+                    Folgen anzeigen & einzeln verwalten ({len(eps)}) ▾
+                </summary>
+                <table style="margin-top:10px; width:100%;">
+                    <thead>
+                        <tr>
+                            <th>Titel der Folge</th>
+                            <th>Typ</th>
+                            <th>Ausstrahlung</th>
+                            <th style="text-align:right;">Aktion</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {ep_rows}
+                    </tbody>
+                </table>
+            </details>
+        </div>
+        '''
 
     sub_rows = "".join(
-        f"""<tr>
-            <td>{html.escape(s['show'])} ({html.escape(s.get('channel',''))})</td>
+        f'''<tr>
+            <td><strong>{html.escape(s['show'])}</strong> ({html.escape(s.get('channel',''))})</td>
             <td>{html.escape(s.get('mode','strm').upper())}</td>
-            <td><form method="post" action="/sub/delete/{s['id']}"><button type="submit" class="danger">Abo beenden</button></form></td>
-        </tr>"""
+            <td><form method="post" action="/sub/delete/{s['id']}"><button type="submit" class="danger" style="padding:4px 8px; font-size:0.8rem;">Abo beenden</button></form></td>
+        </tr>'''
         for s in subs
     )
 
@@ -857,7 +982,7 @@ def index(tab: str = "search", q: str = "", channel: str = ""):
   <div class="nav">
     <a href="/?tab=search" class="{'active' if tab=='search' else ''}">Mediathek-Suche</a>
     <a href="/?tab=url" class="{'active' if tab=='url' else ''}">Eigene URL</a>
-    <a href="/?tab=library" class="{'active' if tab=='library' else ''}">Importiert ({len(entries)})</a>
+    <a href="/?tab=library" class="{'active' if tab=='library' else ''}">Verlauf & Bibliothek ({len(sorted_shows)})</a>
     <a href="/?tab=settings" class="{'active' if tab=='settings' else ''}">Einstellungen</a>
   </div>
 
@@ -898,16 +1023,27 @@ def index(tab: str = "search", q: str = "", channel: str = ""):
   ''' if tab == 'url' else ''}
 
   {f'''
-  <h3>Aktive Abos ({len(subs)})</h3>
+  <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:20px; background:#171a21; border:1px solid #262a33; border-radius:8px; padding:12px 16px;">
+    <div style="display:flex; gap:16px; flex-wrap:wrap; align-items:center;">
+      <span>📺 <strong>{len(sorted_shows)}</strong> <span class="muted">Sendung{'en' if len(sorted_shows)!=1 else ''}</span></span>
+      <span>🎬 <strong>{len(entries)}</strong> <span class="muted">Folgen ({count_strm} STRM / {count_mp4} MP4)</span></span>
+      <span>🔔 <strong>{len(subs)}</strong> <span class="muted">Aktive{'s' if len(subs)==1 else ''} Abo{'s' if len(subs)!=1 else ''}</span></span>
+    </div>
+    <form method="post" action="/api/refresh-jellyfin" class="inline-form">
+      <button type="submit" style="background:#374151; font-size:0.85rem;">🔄 Jellyfin jetzt aktualisieren</button>
+    </form>
+  </div>
+
+  {f"""
+  <h3 style="margin-top:20px;">Aktive Abos ({len(subs)})</h3>
   <table style="margin-bottom:24px;">
-    <thead><tr><th>Sendung</th><th>Modus</th><th>Aktion</th></tr></thead>
-    <tbody>{sub_rows or '<tr><td colspan="3" class="muted">Keine Abos aktiv.</td></tr>'}</tbody>
+    <thead><tr><th>Sendung</th><th>Modus</th><th style="text-align:right;">Aktion</th></tr></thead>
+    <tbody>{sub_rows}</tbody>
   </table>
-  <h3>Importierte Folgen ({len(entries)})</h3>
-  <table>
-    <thead><tr><th>Sendung / Folge</th><th>Sender</th><th>Typ</th><th>Datum</th><th>Aktion</th></tr></thead>
-    <tbody>{lib_rows or '<tr><td colspan="5" class="muted">Noch keine Einträge importiert.</td></tr>'}</tbody>
-  </table>
+  """ if subs else ""}
+
+  <h3 style="margin-top:20px; margin-bottom:12px;">Import-Verlauf & Sendungen</h3>
+  {shows_cards_html or '<div class="card"><p class="muted">Noch keine Sendungen importiert. Nutze die Suche oder Eigene URL, um Inhalte hinzuzufügen.</p></div>'}
   ''' if tab == 'library' else ''}
 
   {f'''
