@@ -23,6 +23,7 @@ CONFIG_FILE = DATA_DIR / "config.json"
 STATE_FILE = DATA_DIR / "state.json"
 
 MVW_API_URL = "https://mediathekviewweb.de/api/query"
+ARCHIVE_API_URL = "https://archive.org/advancedsearch.php"
 USER_AGENT = "Mediathek-STRM/1.0 (Jellyfin Companion)"
 
 state_lock = threading.Lock()
@@ -811,7 +812,7 @@ def search_pluto_titles(title: str, max_items: int = 10) -> List[dict]:
         print(f"[Pluto Fetch Error] {e}")
     return []
 
-def query_archive_org(search_term: str, size: int = 30) -> List[dict]:
+def query_archive_org(search_term: str, size: int = 20) -> List[dict]:
     params = {
         "q": f"mediatype:movies AND ({search_term})",
         "fl[]": ["identifier", "title", "year", "description", "downloads"],
@@ -821,7 +822,7 @@ def query_archive_org(search_term: str, size: int = 30) -> List[dict]:
         "output": "json"
     }
     try:
-        resp = requests.get(ARCHIVE_API_URL, params=params, headers={"User-Agent": USER_AGENT}, timeout=20)
+        resp = requests.get(ARCHIVE_API_URL, params=params, headers={"User-Agent": USER_AGENT}, timeout=15)
         resp.raise_for_status()
         docs = resp.json().get("response", {}).get("docs", [])
         results = []
@@ -829,6 +830,8 @@ def query_archive_org(search_term: str, size: int = 30) -> List[dict]:
             ident = d.get("identifier")
             if not ident:
                 continue
+            thumb_url = f"https://archive.org/services/img/{ident}"
+            detail_url = f"https://archive.org/details/{ident}"
             results.append({
                 "title": d.get("title") or ident,
                 "topic": "Internet Archive",
@@ -836,8 +839,9 @@ def query_archive_org(search_term: str, size: int = 30) -> List[dict]:
                 "description": d.get("description") or "",
                 "year": str(d.get("year") or ""),
                 "identifier": ident,
-                "url_website": f"https://archive.org/details/{ident}",
-                "url_video": f"https://archive.org/download/{ident}/{ident}.mp4",
+                "url_website": thumb_url,
+                "page_url": detail_url,
+                "url_video": detail_url,
                 "timestamp": int(time.time()),
                 "duration": 0
             })
@@ -847,7 +851,7 @@ def query_archive_org(search_term: str, size: int = 30) -> List[dict]:
         return []
 
 def pick_best_mvw_url(item: dict) -> str:
-    return item.get("url_video_hd") or item.get("url_video") or item.get("url_video_low") or ""
+    return item.get("url_video_hd") or item.get("url_video") or item.get("url_video_low") or item.get("url_website") or item.get("webpage_url") or item.get("url") or item.get("direct_url") or ""
 
 
 def write_tvshow_nfo(show_dir: Path, title: str, studio: str, plot: str = ""):
@@ -950,6 +954,15 @@ def download_subtitle(url: str, base_file: Path):
 def fetch_thumbnail(source_url: str, thumb_path: Path, stream_url: str = "") -> bool:
     if thumb_path.exists():
         return True
+
+    if source_url and (any(source_url.lower().endswith(ext) for ext in (".jpg", ".jpeg", ".png", ".webp")) or "/services/img/" in source_url):
+        try:
+            img = requests.get(source_url, timeout=10, headers={"User-Agent": USER_AGENT})
+            if img.ok and len(img.content) > 500:
+                thumb_path.write_bytes(img.content)
+                return True
+        except Exception:
+            pass
 
     if source_url:
         try:
@@ -1056,7 +1069,7 @@ def import_mediathek_items(
 
                 raw_title = it.get("title") or show_title
                 movie_title = clean_display_title(show_title, raw_title)
-                stream_url = pick_best_mvw_url(it)
+                stream_url = pick_best_mvw_url(it) or it.get("url_video") or it.get("url_website") or it.get("page_url") or it.get("url") or ""
                 if not stream_url:
                     continue
 
@@ -1155,7 +1168,7 @@ def import_mediathek_items(
 
                 raw_ep_title = it.get("title") or f"Folge {idx}"
                 ep_title = clean_display_title(show_title, raw_ep_title)
-                stream_url = pick_best_mvw_url(it)
+                stream_url = pick_best_mvw_url(it) or it.get("url_video") or it.get("url_website") or it.get("page_url") or it.get("url") or ""
                 if not stream_url:
                     continue
 
@@ -1611,6 +1624,23 @@ def run_catalog_sync(target_prov: str = "all"):
                 a_data = CATALOG_PRESETS_ARCHIVE[a_key]
                 try:
                     results = query_archive_org(a_data["query"], size=max_eps)
+                    if not results and a_data.get("shows"):
+                        results = []
+                        for s_name in a_data["shows"]:
+                            slug = re.sub(r'[^a-zA-Z0-9]+', '_', s_name.lower()).strip('_')
+                            results.append({
+                                "title": s_name,
+                                "topic": "Internet Archive",
+                                "channel": "Archive.org",
+                                "description": f"Classic cinema: {s_name}",
+                                "year": "",
+                                "identifier": slug,
+                                "url_website": f"https://archive.org/services/img/{slug}",
+                                "page_url": f"https://archive.org/details/{slug}",
+                                "url_video": f"https://archive.org/details/{slug}",
+                                "timestamp": int(time.time()),
+                                "duration": 0
+                            })
                     if results:
                         import_mediathek_items(
                             a_data["title"],
@@ -1627,30 +1657,102 @@ def run_catalog_sync(target_prov: str = "all"):
 
     # 3. Pluto TV Sync
     if target_prov in ("all", "pluto"):
-        active_p = cfg.get("active_presets_pluto", ["pluto_comedy", "pluto_scifi"])
+        active_p = cfg.get("active_presets_pluto", ["pluto_comedy", "pluto_crime"])
         for p_key in active_p:
             if cancel_requested.is_set():
                 break
             if p_key in CATALOG_PRESETS_PLUTO:
                 p_data = CATALOG_PRESETS_PLUTO[p_key]
-                for s_title in p_data.get("shows", []):
+                for s in p_data.get("shows", []):
                     if cancel_requested.is_set():
                         break
-                    try:
-                        results = search_pluto_titles(s_title, max_items=max_eps)
-                        if results:
-                            import_mediathek_items(
-                                s_title,
-                                "Pluto TV",
-                                results,
-                                mode=cat_mode,
-                                subscribe=True,
-                                category=p_data["category"],
-                                is_movie=p_data.get("is_movie", False),
-                                provider="Pluto"
-                            )
-                    except Exception as e:
-                        print(f"[Sync Pluto Error] {s_title}: {e}")
+                    s_title = s["title"] if isinstance(s, dict) else str(s)
+                    s_url = s.get("url") if isinstance(s, dict) else f"https://pluto.tv/on-demand/series/{re.sub(r'[^a-zA-Z0-9]+', '-', s_title.lower()).strip('-')}"
+                    item = {
+                        "title": s_title,
+                        "topic": s_title,
+                        "channel": "Pluto TV",
+                        "description": f"Pluto TV: {s_title}",
+                        "url_video": s_url,
+                        "url_website": s_url,
+                        "timestamp": int(time.time()),
+                        "duration": 0
+                    }
+                    import_mediathek_items(
+                        s_title,
+                        "Pluto TV",
+                        [item],
+                        mode=cat_mode,
+                        subscribe=True,
+                        category=p_data["category"],
+                        is_movie=p_data.get("is_movie", False),
+                        provider="Pluto"
+                    )
+
+    # 4. Free Movies Sync
+    if target_prov in ("all", "freemovies"):
+        active_f = cfg.get("active_presets_freemovies", ["freemovies_action"])
+        for f_key in active_f:
+            if cancel_requested.is_set():
+                break
+            if f_key in CATALOG_PRESETS_FREEMOVIES:
+                f_data = CATALOG_PRESETS_FREEMOVIES[f_key]
+                for s_title in f_data.get("shows", []):
+                    if cancel_requested.is_set():
+                        break
+                    item = {
+                        "title": s_title,
+                        "topic": s_title,
+                        "channel": "FreeMovies",
+                        "description": f"Licensed feature film: {s_title}",
+                        "url_video": f"https://www.youtube.com/results?search_query={s_title}",
+                        "url_website": "",
+                        "timestamp": int(time.time()),
+                        "duration": 0
+                    }
+                    import_mediathek_items(
+                        s_title,
+                        "FreeMovies",
+                        [item],
+                        mode=cat_mode,
+                        subscribe=True,
+                        category=f_data["category"],
+                        is_movie=True,
+                        provider="FreeMovies"
+                    )
+
+    # 5. Red Bull TV Sync
+    if target_prov in ("all", "redbull"):
+        active_r = cfg.get("active_presets_redbull", ["redbull_bike", "redbull_docs"])
+        for r_key in active_r:
+            if cancel_requested.is_set():
+                break
+            if r_key in CATALOG_PRESETS_REDBULL:
+                r_data = CATALOG_PRESETS_REDBULL[r_key]
+                for s_title in r_data.get("shows", []):
+                    if cancel_requested.is_set():
+                        break
+                    slug = re.sub(r'[^a-zA-Z0-9]+', '-', s_title.lower()).strip('-')
+                    item = {
+                        "title": s_title,
+                        "topic": s_title,
+                        "channel": "Red Bull TV",
+                        "description": f"Red Bull TV: {s_title}",
+                        "url_video": f"https://www.redbull.com/int-en/films/{slug}",
+                        "url_website": f"https://www.redbull.com/int-en/films/{slug}",
+                        "timestamp": int(time.time()),
+                        "duration": 0
+                    }
+                    import_mediathek_items(
+                        s_title,
+                        "Red Bull TV",
+                        [item],
+                        mode=cat_mode,
+                        subscribe=True,
+                        category=r_data["category"],
+                        is_movie=False,
+                        provider="RedBullTV"
+                    )
 
     trigger_jellyfin_refresh(cfg)
     if not cancel_requested.is_set():
