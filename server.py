@@ -56,7 +56,7 @@ CATALOG_PRESETS = {
         ]
     },
     "filme": {
-        "title": "Spielfilme",
+        "title": "Spielfilme & Kino",
         "category": "Filme",
         "is_movie": True,
         "shows": [
@@ -66,73 +66,45 @@ CATALOG_PRESETS = {
             {"title": "Spielfilm", "channel": "3sat"}
         ]
     },
-    "kochen": {
-        "title": "Kochen & Ernährung",
-        "category": "Kochen-Ernaehrung",
+    "serien_drama": {
+        "title": "Serien & Familiendramen",
+        "category": "Serien",
         "is_movie": False,
         "shows": [
-            {"title": "Die Küchenschlacht", "channel": "ZDF"},
-            {"title": "Besseresser", "channel": "ZDF"},
-            {"title": "Polettos Kochschule", "channel": "NDR"},
-            {"title": "Schmeckt. Perfekt.", "channel": "ZDF"},
-            {"title": "Lecker aufs Land", "channel": "SWR"}
+            {"title": "Babylon Berlin", "channel": "ARD"},
+            {"title": "Charité", "channel": "ARD"},
+            {"title": "Der Bergdoktor", "channel": "ZDF"},
+            {"title": "Die Bergretter", "channel": "ZDF"},
+            {"title": "Mord mit Aussicht", "channel": "ARD"},
+            {"title": "Hubert ohne Staller", "channel": "ARD"},
+            {"title": "WaPo Bodensee", "channel": "ARD"}
         ]
     },
-    "verbraucher": {
-        "title": "Verbraucher & Ratgeber",
-        "category": "Verbraucher",
+    "nordic_intl": {
+        "title": "Internationale Serien & Nordic Noir",
+        "category": "Serien",
         "is_movie": False,
         "shows": [
-            {"title": "Marktcheck", "channel": "SWR"},
-            {"title": "Servicezeit", "channel": "WDR"},
-            {"title": "WISO", "channel": "ZDF"},
-            {"title": "Markt", "channel": "NDR"},
-            {"title": "Super.Markt", "channel": "rbb"}
+            {"title": "Inspector Barnaby", "channel": "ZDF"},
+            {"title": "Kommissar Bäckström", "channel": "ARD"},
+            {"title": "Death in Paradise", "channel": "ZDFneo"},
+            {"title": "Broadchurch", "channel": "ZDF"},
+            {"title": "Real Humans", "channel": "ARTE.DE"}
         ]
     },
-    "doku": {
-        "title": "Dokus & Natur",
-        "category": "Dokus",
+    "talk": {
+        "title": "Talkshows & Politischer Diskurs",
+        "category": "Satire-Talk",
         "is_movie": False,
         "shows": [
-            {"title": "Terra X", "channel": "ZDF"},
-            {"title": "Feuer & Flamme", "channel": "WDR"},
-            {"title": "Leschs Kosmos", "channel": "ZDF"},
-            {"title": "Planet Erde", "channel": ""},
-            {"title": "Erlebnis Erde", "channel": "ARD"}
-        ]
-    },
-    "wissen": {
-        "title": "Wissenschaft & Technik",
-        "category": "Wissen",
-        "is_movie": False,
-        "shows": [
-            {"title": "Quarks", "channel": "WDR"},
-            {"title": "42 - Die Antwort auf fast alles", "channel": "ARTE.DE"},
-            {"title": "Xenius", "channel": "ARTE.DE"},
-            {"title": "Scobel", "channel": "3sat"}
-        ]
-    },
-    "reise": {
-        "title": "Reise & Heimat",
-        "category": "Reise-Heimat",
-        "is_movie": False,
-        "shows": [
-            {"title": "Wunderschön!", "channel": "WDR"},
-            {"title": "Eisenbahn-Romantik", "channel": "SWR"},
-            {"title": "Landfrauenküche", "channel": "BR"},
-            {"title": "Grenzenlos", "channel": ""}
-        ]
-    },
-    "gesundheit": {
-        "title": "Gesundheit & Medizin",
-        "category": "Gesundheit",
-        "is_movie": False,
-        "shows": [
-            {"title": "Die Ernährungs-Docs", "channel": "NDR"},
-            {"title": "Hauptsache gesund", "channel": "MDR"},
-            {"title": "Visite", "channel": "NDR"},
-            {"title": "Praxis Dr. Weiss", "channel": "SWR"}
+            {"title": "Markus Lanz", "channel": "ZDF"},
+            {"title": "maischberger", "channel": "ARD"},
+            {"title": "Caren Miosga", "channel": "ARD"},
+            {"title": "hart aber fair", "channel": "ARD"},
+            {"title": "Maybrit Illner", "channel": "ZDF"},
+            {"title": "Presseclub", "channel": "ARD"},
+            {"title": "NDR Talk Show", "channel": "NDR"},
+            {"title": "Kölner Treff", "channel": "WDR"}
         ]
     },
     "satire": {
@@ -144,7 +116,57 @@ CATALOG_PRESETS = {
             {"title": "ZDF Magazin Royale", "channel": "ZDF"},
             {"title": "Die Anstalt", "channel": "ZDF"},
             {"title": "extra 3", "channel": "NDR"},
-            {"title": "Nuhr im Ersten", "channel": "ARD"}
+            {"title": "Nuhr im Ersten", "channel": "ARD"},
+            {"title": "Kroymann", "channel": "ARD"}
+        ]
+    },
+    "kabarett": {
+        "title": "Kabarett & Kleinkunst",
+        "category": "Satire-Talk",
+        "is_movie": False,
+        "shows": [
+            {"title": "Mitternachtsspitzen", "channel": "WDR"},
+            {"title": "Schlachthof", "channel": "BR"},
+            {"title": "SchleichFernsehen", "channel": "BR"},
+            {"title": "Pufpaffs Happy Hour", "channel": "3sat"},
+            {"title": "Vereinsheim Schwabing", "channel": "BR"}
+        ]
+    },
+    "doku": {
+        "title": "Dokus & Natur",
+        "category": "Dokus",
+        "is_movie": False,
+        "shows": [
+            {"title": "Terra X", "channel": "ZDF"},
+            {"title": "Feuer & Flamme", "channel": "WDR"},
+            {"title": "Leschs Kosmos", "channel": "ZDF"},
+            {"title": "Planet Erde", "channel": ""},
+            {"title": "Erlebnis Erde", "channel": "ARD"},
+            {"title": "Abenteuer Erde", "channel": "WDR"}
+        ]
+    },
+    "geschichte": {
+        "title": "Geschichte & Zeitgeschehen",
+        "category": "Dokus",
+        "is_movie": False,
+        "shows": [
+            {"title": "ZDF History", "channel": "ZDF"},
+            {"title": "Terra X History", "channel": "ZDF"},
+            {"title": "Damals in der DDR", "channel": "MDR"},
+            {"title": "Geheimnisse der Geschichte", "channel": "ARTE.DE"},
+            {"title": "Die großen Kriminalfälle", "channel": "ARD"}
+        ]
+    },
+    "true_crime": {
+        "title": "True Crime & Kriminalistik",
+        "category": "Dokus",
+        "is_movie": False,
+        "shows": [
+            {"title": "Verbrechen von nebenan", "channel": "ZDF"},
+            {"title": "Morddeutschland", "channel": "NDR"},
+            {"title": "Täter Opfer Polizei", "channel": "rbb"},
+            {"title": "Ermittler!", "channel": "ZDF"},
+            {"title": "Anwälte der Toten", "channel": "ZDFinfo"}
         ]
     },
     "reportage": {
@@ -156,18 +178,104 @@ CATALOG_PRESETS = {
             {"title": "Y-Kollektiv", "channel": "Radio Bremen"},
             {"title": "Panorama", "channel": "NDR"},
             {"title": "Monitor", "channel": "WDR"},
-            {"title": "Die Story im Ersten", "channel": "ARD"}
+            {"title": "Die Story im Ersten", "channel": "ARD"},
+            {"title": "frontal", "channel": "ZDF"}
+        ]
+    },
+    "verbraucher": {
+        "title": "Verbraucher, Finanzen & Ratgeber",
+        "category": "Verbraucher",
+        "is_movie": False,
+        "shows": [
+            {"title": "Marktcheck", "channel": "SWR"},
+            {"title": "Servicezeit", "channel": "WDR"},
+            {"title": "WISO", "channel": "ZDF"},
+            {"title": "Markt", "channel": "NDR"},
+            {"title": "Super.Markt", "channel": "rbb"},
+            {"title": "Plusminus", "channel": "ARD"}
+        ]
+    },
+    "kochen": {
+        "title": "Kochen, Backen & Genuss",
+        "category": "Kochen-Ernaehrung",
+        "is_movie": False,
+        "shows": [
+            {"title": "Die Küchenschlacht", "channel": "ZDF"},
+            {"title": "Besseresser", "channel": "ZDF"},
+            {"title": "Polettos Kochschule", "channel": "NDR"},
+            {"title": "Schmeckt. Perfekt.", "channel": "ZDF"},
+            {"title": "Lecker aufs Land", "channel": "SWR"},
+            {"title": "Der Vorkoster", "channel": "WDR"}
+        ]
+    },
+    "gesundheit": {
+        "title": "Gesundheit & Medizin",
+        "category": "Gesundheit",
+        "is_movie": False,
+        "shows": [
+            {"title": "Die Ernährungs-Docs", "channel": "NDR"},
+            {"title": "Hauptsache gesund", "channel": "MDR"},
+            {"title": "Visite", "channel": "NDR"},
+            {"title": "Praxis Dr. Weiss", "channel": "SWR"},
+            {"title": "Rundum gesund", "channel": "SWR"}
+        ]
+    },
+    "wissen": {
+        "title": "Wissenschaft & Technik",
+        "category": "Wissen",
+        "is_movie": False,
+        "shows": [
+            {"title": "Quarks", "channel": "WDR"},
+            {"title": "42 - Die Antwort auf fast alles", "channel": "ARTE.DE"},
+            {"title": "Xenius", "channel": "ARTE.DE"},
+            {"title": "Scobel", "channel": "3sat"},
+            {"title": "nano", "channel": "3sat"}
+        ]
+    },
+    "reise": {
+        "title": "Reise, Heimat & Eisenbahn",
+        "category": "Reise-Heimat",
+        "is_movie": False,
+        "shows": [
+            {"title": "Wunderschön!", "channel": "WDR"},
+            {"title": "Eisenbahn-Romantik", "channel": "SWR"},
+            {"title": "Landfrauenküche", "channel": "BR"},
+            {"title": "Grenzenlos", "channel": ""},
+            {"title": "Verrückt nach Meer", "channel": "ARD"}
         ]
     },
     "kultur": {
-        "title": "Kultur, Musik & Theater",
+        "title": "Kultur, Literatur & Kunst",
+        "category": "Kultur",
+        "is_movie": False,
+        "shows": [
+            {"title": "Tracks", "channel": "ARTE.DE"},
+            {"title": "Druckfrisch", "channel": "ARD"},
+            {"title": "ttt - titel thesen temperamente", "channel": "ARD"},
+            {"title": "Kulturzeit", "channel": "3sat"},
+            {"title": "Capriccio", "channel": "BR"}
+        ]
+    },
+    "musik": {
+        "title": "Musik, Konzerte & Rockpalast",
         "category": "Kultur",
         "is_movie": False,
         "shows": [
             {"title": "Arte Concert", "channel": "ARTE.DE"},
             {"title": "Rockpalast", "channel": "WDR"},
-            {"title": "Tracks", "channel": "ARTE.DE"},
-            {"title": "Druckfrisch", "channel": "ARD"}
+            {"title": "Berlin Live", "channel": "ARTE.DE"},
+            {"title": "Wacken Open Air", "channel": "3sat"}
+        ]
+    },
+    "alpen": {
+        "title": "Alpen-Kultur (ORF & SRF)",
+        "category": "Reise-Heimat",
+        "is_movie": False,
+        "shows": [
+            {"title": "Universum", "channel": "ORF"},
+            {"title": "Bergwelten", "channel": ""},
+            {"title": "Landkrimi", "channel": "ORF"},
+            {"title": "Tatort Schweiz", "channel": "SRF"}
         ]
     },
     "kinder": {
@@ -179,7 +287,8 @@ CATALOG_PRESETS = {
             {"title": "Löwenzahn", "channel": "ZDF"},
             {"title": "Die Pfefferkörner", "channel": "NDR"},
             {"title": "Checker Tobi", "channel": "BR"},
-            {"title": "Wissen macht Ah!", "channel": "WDR"}
+            {"title": "Wissen macht Ah!", "channel": "WDR"},
+            {"title": "logo!", "channel": "ZDF"}
         ]
     },
     "sport": {
@@ -190,7 +299,8 @@ CATALOG_PRESETS = {
             {"title": "Sportschau", "channel": "ARD"},
             {"title": "das aktuelle sportstudio", "channel": "ZDF"},
             {"title": "Sport Inside", "channel": "WDR"},
-            {"title": "Blickpunkt Sport", "channel": "BR"}
+            {"title": "Blickpunkt Sport", "channel": "BR"},
+            {"title": "Sportclub", "channel": "NDR"}
         ]
     }
 }
@@ -206,7 +316,7 @@ DEFAULT_CONFIG = {
     "auto_cleanup_expired": True,
     "sync_interval_hours": 12,
     "catalog_enabled": True,
-    "catalog_active_presets": ["filme", "krimi", "doku", "satire", "kochen", "kinder"],
+    "catalog_active_presets": ["filme", "krimi", "serien_drama", "talk", "satire", "doku", "geschichte", "reportage", "kochen", "verbraucher", "gesundheit", "kinder"],
     "catalog_custom_shows": [],
     "catalog_max_episodes_per_show": 10,
     "catalog_auto_sync": True
