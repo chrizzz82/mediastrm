@@ -1647,7 +1647,7 @@ def resolve_stream_url(entry: dict) -> Optional[str]:
         "archive.org/download/" in direct.lower()
     ) and not ("pluto.tv" in direct.lower() or "youtube.com" in direct.lower() or "youtu.be" in direct.lower() or "redbull.com" in direct.lower())
 
-    if is_direct_media or (".m3u8" in direct):
+    if is_direct_media:
         return direct
 
     # Web portal stream (Pluto TV, YouTube, Red Bull TV) -> resolve with yt-dlp
@@ -1862,7 +1862,7 @@ def run_catalog_sync(target_prov: str = "all"):
                                 "identifier": slug,
                                 "url_website": f"https://archive.org/services/img/{slug}",
                                 "page_url": f"https://archive.org/details/{slug}",
-                                "url_video": f"https://archive.org/details/{slug}",
+                                "url_video": f"https://archive.org/download/{slug}/{slug}.mp4",
                                 "timestamp": int(time.time()),
                                 "duration": 0
                             })
@@ -2065,10 +2065,12 @@ def stream_relay(entry_id: str):
     if stream_url.lower().endswith(".mp4") and "pluto" not in stream_url.lower():
         return RedirectResponse(url=stream_url, status_code=302, headers={"Access-Control-Allow-Origin": "*"})
 
-    # For Pluto TV, HLS or web streams: relay continuous MPEG-TS via ffmpeg
+    # For Pluto TV, HLS or web streams: relay continuous MPEG-TS via ffmpeg with Browser User-Agent
+    u_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
     cmd = [
         "ffmpeg",
-        "-loglevel", "warning",
+        "-loglevel", "error",
+        "-headers", f"User-Agent: {u_agent}\r\nReferer: https://pluto.tv/\r\n",
         "-re",
         "-i", stream_url,
         "-c", "copy",
