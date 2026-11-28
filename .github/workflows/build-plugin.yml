@@ -1,0 +1,45 @@
+name: Build Jellyfin Plugin
+
+on:
+  push:
+    paths:
+      - 'jellyfin-plugin/**'
+      - '.github/workflows/build-plugin.yml'
+    branches: [ "main" ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build and Publish Plugin
+        run: |
+          dotnet publish jellyfin-plugin/MediathekStrm.csproj -c Release -o ./publish
+
+      - name: Package Plugin
+        run: |
+          cd ./publish
+          zip -r ../MediathekStrm.zip MediathekStrm.dll
+          cd ..
+          md5sum MediathekStrm.zip | awk '{print $1}' > checksum.txt
+          echo "MD5 Checksum: $(cat checksum.txt)"
+
+      - name: Upload Plugin Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Jellyfin-Plugin-MediathekStrm
+          path: |
+            MediathekStrm.zip
+            checksum.txt
+            ./publish/MediathekStrm.dll
