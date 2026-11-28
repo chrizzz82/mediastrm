@@ -14,7 +14,7 @@ from xml.sax.saxutils import escape as xml_escape
 
 import requests
 from fastapi import FastAPI, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 
 app = FastAPI(title="Mediathek-STRM")
 
@@ -492,7 +492,10 @@ PLUTO_CHANNELS = {
 def get_pluto_hls(title: str) -> str:
     cid = PLUTO_CHANNELS.get(title, "5d8b7a4a2599d12d09ebcd38")
     d_host = "service-stitcher" + ".clusters." + "pluto.tv"
-    return f"https://{d_host}/v1/stitch/hls/channel/{cid}/master.m3u8?deviceType=web"
+    dev_id = str(uuid.uuid4())
+    s_id = str(uuid.uuid4())
+    params = f"appName=web&appVersion=unknown&clientAttributeHalCapable=true&deviceDNT=0&deviceId={dev_id}&deviceMake=Chrome&deviceModel=web&deviceType=web&deviceVersion=unknown&sid={s_id}"
+    return f"https://{d_host}/v1/stitch/hls/channel/{cid}/master.m3u8?{params}" 
 
 CATALOG_PRESETS_PLUTO = {
     "pluto_comedy": {
@@ -1285,11 +1288,14 @@ def import_mediathek_items(
 
                 if actual_mode == "strm":
                     strm_file = base_path.with_suffix(".strm")
-                    if provider in ("Pluto", "Archive", "Mediathek") or not cfg.get("use_proxy_in_strm", False):
+                    if provider == "Pluto":
+                        relay_url = f"{cfg.get('base_url', '').rstrip('/')}/stream/{entry_id}.ts"
+                        strm_file.write_text(relay_url + "\n", encoding="utf-8")
+                    elif provider in ("Archive", "Mediathek") or not cfg.get("use_proxy_in_strm", False):
                         strm_file.write_text(stream_url + "\n", encoding="utf-8")
                     else:
-                        proxy_url = f"{cfg.get('base_url', '').rstrip('/')}/play/{entry_id}"
-                        strm_file.write_text(proxy_url + "\n", encoding="utf-8")
+                        relay_url = f"{cfg.get('base_url', '').rstrip('/')}/stream/{entry_id}.ts"
+                        strm_file.write_text(relay_url + "\n", encoding="utf-8")
                     media_file = strm_file
 
                 write_movie_nfo(
@@ -1382,11 +1388,14 @@ def import_mediathek_items(
 
                 if actual_mode == "strm":
                     strm_file = base_path.with_suffix(".strm")
-                    if provider in ("Pluto", "Archive", "Mediathek") or not cfg.get("use_proxy_in_strm", False):
+                    if provider == "Pluto":
+                        relay_url = f"{cfg.get('base_url', '').rstrip('/')}/stream/{entry_id}.ts"
+                        strm_file.write_text(relay_url + "\n", encoding="utf-8")
+                    elif provider in ("Archive", "Mediathek") or not cfg.get("use_proxy_in_strm", False):
                         strm_file.write_text(stream_url + "\n", encoding="utf-8")
                     else:
-                        proxy_url = f"{cfg.get('base_url', '').rstrip('/')}/play/{entry_id}"
-                        strm_file.write_text(proxy_url + "\n", encoding="utf-8")
+                        relay_url = f"{cfg.get('base_url', '').rstrip('/')}/stream/{entry_id}.ts"
+                        strm_file.write_text(relay_url + "\n", encoding="utf-8")
                     media_file = strm_file
 
                 write_episode_nfo(
@@ -1532,8 +1541,8 @@ def import_custom_url(url: str, custom_show_name: str, mode: str, category: str 
 
             if actual_mode == "strm":
                 strm_file = base_path.with_suffix(".strm")
-                proxy_url = f"{cfg.get('base_url', '').rstrip('/')}/play/{entry_id}"
-                strm_file.write_text(proxy_url + "\n", encoding="utf-8")
+                relay_url = f"{cfg.get('base_url', '').rstrip('/')}/stream/{entry_id}.ts"
+                strm_file.write_text(relay_url + "\n", encoding="utf-8")
                 media_file = strm_file
 
             write_episode_nfo(
@@ -1590,18 +1599,24 @@ def migrate_strm_files():
     cfg = load_config()
     media_root = Path(cfg.get("media_root", "/media"))
     b_url = cfg.get("base_url", "").rstrip("/")
+    state = load_state()
+    entries = state.get("entries", {})
     if media_root.exists():
         for strm in media_root.glob("**/*.strm"):
             try:
                 content = strm.read_text(encoding="utf-8").strip()
-                # If Pluto stream: ensure it points to direct unblockable HLS stream
                 if "/Pluto/" in str(strm) or "\\Pluto\\" in str(strm):
-                    for title in PLUTO_CHANNELS:
-                        if title.lower() in str(strm).lower():
-                            direct_hls = get_pluto_hls(title)
-                            if content != direct_hls:
-                                strm.write_text(direct_hls + "\n", encoding="utf-8")
+                    parent_name = strm.parent.parent.name if strm.parent.name == "Season 01" else strm.parent.name
+                    target_eid = None
+                    for eid, ent in entries.items():
+                        if ent.get("provider") == "Pluto" and (ent.get("show") == parent_name or parent_name in ent.get("show", "")):
+                            target_eid = eid
                             break
+                    if not target_eid:
+                        target_eid = make_entry_id(f"mvw_{parent_name}_{strm.stem}")
+                    target_url = f"{b_url}/stream/{target_eid}.ts"
+                    if content != target_url:
+                        strm.write_text(target_url + "\n", encoding="utf-8")
                 elif "DEINE_OMV_IP" in content and b_url and "DEINE_OMV_IP" not in b_url:
                     content = content.replace("http://DEINE_OMV_IP:8082", b_url)
                     host_only = b_url.replace("http://", "").replace("https://", "").split(":")[0]
@@ -1985,16 +2000,114 @@ threading.Thread(target=background_loop, daemon=True).start()
 threading.Thread(target=migrate_strm_files, daemon=True).start()
 
 
-@app.get("/play/{entry_id}")
-def play_proxy(entry_id: str):
+@app.options("/stream/{entry_id}")
+@app.options("/stream/{entry_id:path}")
+@app.options("/play/{entry_id}")
+@app.options("/play/{entry_id:path}")
+def stream_options(entry_id: str):
+    return Response(
+        status_code=200,
+        headers={
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+            "Access-Control-Allow-Headers": "*",
+        }
+    )
+
+
+@app.head("/stream/{entry_id}")
+@app.head("/stream/{entry_id:path}")
+@app.head("/play/{entry_id}")
+@app.head("/play/{entry_id:path}")
+def stream_head(entry_id: str):
     state = load_state()
-    entry = state["entries"].get(entry_id)
+    clean_id = entry_id.replace(".ts", "").replace(".strm", "")
+    entry = state["entries"].get(clean_id) or state["entries"].get(entry_id)
+    if not entry:
+        for eid, ent in state["entries"].items():
+            if eid.startswith(clean_id) or clean_id.startswith(eid):
+                entry = ent
+                break
     if not entry:
         raise HTTPException(status_code=404, detail="Eintrag nicht gefunden")
-    url = resolve_stream_url(entry)
-    if not url:
+    return Response(
+        status_code=200,
+        headers={
+            "Content-Type": "video/mp2t",
+            "Accept-Ranges": "bytes",
+            "Access-Control-Allow-Origin": "*",
+            "Cache-Control": "no-cache",
+        }
+    )
+
+
+@app.get("/stream/{entry_id}")
+@app.get("/stream/{entry_id:path}")
+@app.get("/play/{entry_id}")
+@app.get("/play/{entry_id:path}")
+def stream_relay(entry_id: str):
+    state = load_state()
+    clean_id = entry_id.replace(".ts", "").replace(".strm", "")
+    entry = state["entries"].get(clean_id) or state["entries"].get(entry_id)
+    if not entry:
+        for eid, ent in state["entries"].items():
+            if eid.startswith(clean_id) or clean_id.startswith(eid):
+                entry = ent
+                break
+    if not entry:
+        raise HTTPException(status_code=404, detail="Eintrag nicht gefunden")
+
+    stream_url = resolve_stream_url(entry)
+    if not stream_url:
         raise HTTPException(status_code=502, detail="Stream nicht verfügbar")
-    return RedirectResponse(url=url, status_code=302)
+
+    # If it is a direct MP4 file that is not from pluto, redirect directly with CORS:
+    if stream_url.lower().endswith(".mp4") and "pluto" not in stream_url.lower():
+        return RedirectResponse(url=stream_url, status_code=302, headers={"Access-Control-Allow-Origin": "*"})
+
+    # For Pluto TV, HLS or web streams: relay continuous MPEG-TS via ffmpeg
+    cmd = [
+        "ffmpeg",
+        "-loglevel", "warning",
+        "-re",
+        "-i", stream_url,
+        "-c", "copy",
+        "-f", "mpegts",
+        "pipe:1"
+    ]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    with procs_lock:
+        active_procs.append(proc)
+
+    def iter_stream():
+        try:
+            while True:
+                chunk = proc.stdout.read(65536)
+                if not chunk:
+                    break
+                yield chunk
+        except Exception:
+            pass
+        finally:
+            try:
+                proc.terminate()
+                proc.wait(timeout=2)
+            except Exception:
+                proc.kill()
+            with procs_lock:
+                if proc in active_procs:
+                    active_procs.remove(proc)
+
+    return StreamingResponse(
+        iter_stream(),
+        media_type="video/mp2t",
+        headers={
+            "Content-Type": "video/mp2t",
+            "Accept-Ranges": "bytes",
+            "Access-Control-Allow-Origin": "*",
+            "Cache-Control": "no-cache",
+        }
+    )
 
 
 @app.get("/api/progress")
