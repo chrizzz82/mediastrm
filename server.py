@@ -15,7 +15,7 @@ import requests
 from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-app = FastAPI(title="Mediathek-STRM")
+app = FastAPI(title="Mediathek-STRM Universal")
 
 DATA_DIR = Path("/data")
 DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -23,6 +23,7 @@ CONFIG_FILE = DATA_DIR / "config.json"
 STATE_FILE = DATA_DIR / "state.json"
 
 MVW_API_URL = "https://mediathekviewweb.de/api/query"
+ARCHIVE_API_URL = "https://archive.org/advancedsearch.php"
 USER_AGENT = "Mediathek-STRM/1.0 (Jellyfin Companion)"
 
 state_lock = threading.Lock()
@@ -41,22 +42,217 @@ progress_state = {
     "last_msg": ""
 }
 
-# 15 fein aufgedröselte Rubriken für Mediatheken & Jellyfin
+# Vollständige Sprachübersetzungen (English as Default / Deutsch)
+TRANSLATIONS = {
+    "en": {
+        "nav_mediathek": "Mediathek (TV)",
+        "nav_pluto": "Pluto TV",
+        "nav_archive": "Internet Archive",
+        "nav_freemovies": "Free Movies",
+        "nav_redbull": "Red Bull TV",
+        "nav_youtube": "YouTube / URL",
+        "nav_search": "Search",
+        "nav_url": "Custom URL",
+        "nav_library": "Library",
+        "nav_settings": "Settings",
+        "progress_working": "Processing...",
+        "btn_cancel": "Cancel",
+        "msg_cancelled": "Operation cancelled.",
+        "msg_catalog_cancelled": "Catalog sync cancelled.",
+        "msg_download_cancelled": "Download cancelled.",
+        "msg_ready": "Ready",
+        "catalog_heading": "TV Catalog",
+        "btn_sync_now": "Sync catalog now",
+        "chk_active": "Active",
+        "chk_auto_sync": "Periodic background synchronization",
+        "label_import_type": "Import Type:",
+        "opt_strm": "STRM (0 MB Stream)",
+        "opt_mp4": "MP4 Download (Offline)",
+        "label_max_episodes": "Max. episodes:",
+        "btn_save": "Save",
+        "btn_save_selection": "Save selection",
+        "custom_shows_heading": "Add custom shows to catalog",
+        "placeholder_show_title": "Title (e.g. Tatort, Top Gear)...",
+        "chk_is_movie": "Single movie",
+        "btn_add": "Add",
+        "no_custom_shows": "No custom shows added.",
+        "th_title": "Title",
+        "th_folder": "Destination folder",
+        "th_action": "Action",
+        "th_mode": "Mode",
+        "th_date": "Date",
+        "th_type": "Type",
+        "btn_delete": "Delete",
+        "confirm_delete_show": "Delete show?",
+        "confirm_delete_entry": "Delete episode?",
+        "search_placeholder": "Title, documentary or show...",
+        "channel_placeholder": "Channel optional",
+        "btn_search": "Search",
+        "no_results": "No results found.",
+        "search_error": "Search error:",
+        "label_entries_count": "episodes",
+        "label_movie": "Movie",
+        "label_sub": "Subscribe",
+        "btn_import": "Import",
+        "label_url": "URL (Single video or playlist)",
+        "label_custom_title": "Title (optional)",
+        "placeholder_auto": "Empty = Automatic",
+        "summary_shows_movies": "Shows / Movies",
+        "summary_entries": "Items",
+        "summary_subs": "Subscriptions",
+        "btn_jf_sync": "Jellyfin Sync",
+        "heading_subs": "Subscriptions",
+        "btn_sub_cancel": "Cancel subscription",
+        "btn_download_season": "⬇️ Download season as MP4",
+        "btn_download_single": "Download as MP4",
+        "heading_library": "Library Contents",
+        "no_entries_yet": "No media items available yet.",
+        "show_entries_toggle": "Show items",
+        "setting_language": "Language / Sprache",
+        "setting_media_root": "Media path (container)",
+        "setting_base_url": "Base URL (container)",
+        "setting_jf_url": "Jellyfin URL",
+        "setting_jf_api": "Jellyfin API Key",
+        "setting_default_mode": "Default mode Search/Import",
+        "setting_catalog_mode": "Default mode Auto-Catalog",
+        "setting_interval": "Sync interval (hours)",
+        "setting_proxy": "Proxy redirect in .strm",
+        "setting_cleanup": "Automatically delete expired .strm files",
+        "btn_test_jf": "Test Jellyfin",
+        "testing": "Testing...",
+        "saved_msg": "Saved:",
+        "folder_prefix": "Folder:",
+        # Categories
+        "cat_filme": "Movies",
+        "cat_krimi": "Crime & Mystery",
+        "cat_kochen": "Cooking, Food & Gourmet",
+        "cat_verbraucher": "Consumer, Finance & Reviews",
+        "cat_doku": "Docs & History",
+        "cat_wissen": "Science & Tech",
+        "cat_natur": "Nature, Animals & Earth",
+        "cat_reise": "Travel, Culture & Railways",
+        "cat_gesundheit": "Health & Medicine",
+        "cat_satire": "Satire & Comedy",
+        "cat_talk": "Talk Shows & Discourse",
+        "cat_reportage": "Reports & Investigative",
+        "cat_kultur": "Culture, Music & Concerts",
+        "cat_kinder": "Kids & Family",
+        "cat_sport": "Sports",
+        "cat_eigene": "Custom"
+    },
+    "de": {
+        "nav_mediathek": "Mediathek (TV)",
+        "nav_pluto": "Pluto TV",
+        "nav_archive": "Internet Archive",
+        "nav_freemovies": "Freie Spielfilme",
+        "nav_redbull": "Red Bull TV",
+        "nav_youtube": "YouTube / URL",
+        "nav_search": "Suche",
+        "nav_url": "Eigene URL",
+        "nav_library": "Bibliothek",
+        "nav_settings": "Einstellungen",
+        "progress_working": "Verarbeitung...",
+        "btn_cancel": "Abbrechen",
+        "msg_cancelled": "Vorgang abgebrochen.",
+        "msg_catalog_cancelled": "Katalog-Sync abgebrochen.",
+        "msg_download_cancelled": "Download abgebrochen.",
+        "msg_ready": "Bereit",
+        "catalog_heading": "TV-Katalog",
+        "btn_sync_now": "Katalog jetzt abgleichen",
+        "chk_active": "Aktiv",
+        "chk_auto_sync": "Regelmäßig im Hintergrund abgleichen",
+        "label_import_type": "Import-Typ:",
+        "opt_strm": "STRM (0 MB Stream)",
+        "opt_mp4": "MP4 Download (Offline)",
+        "label_max_episodes": "Max. Folgen:",
+        "btn_save": "Speichern",
+        "btn_save_selection": "Auswahl speichern",
+        "custom_shows_heading": "Eigene Sendungen zum Katalog hinzufügen",
+        "placeholder_show_title": "Titel (z. B. Die Rosenheim-Cops)...",
+        "chk_is_movie": "Einzelner Film",
+        "btn_add": "Hinzufügen",
+        "no_custom_shows": "Keine eigenen Sendungen hinterlegt.",
+        "th_title": "Titel",
+        "th_folder": "Zielordner",
+        "th_action": "Aktion",
+        "th_mode": "Modus",
+        "th_date": "Datum",
+        "th_type": "Typ",
+        "btn_delete": "Löschen",
+        "confirm_delete_show": "Sendung löschen?",
+        "confirm_delete_entry": "Eintrag löschen?",
+        "search_placeholder": "Titel, Doku oder Sendung...",
+        "channel_placeholder": "Sender optional",
+        "btn_search": "Suchen",
+        "no_results": "Keine Treffer gefunden.",
+        "search_error": "Fehler bei der Suche:",
+        "label_entries_count": "Einträge",
+        "label_movie": "Film",
+        "label_sub": "Abo",
+        "btn_import": "Importieren",
+        "label_url": "URL (Einzelvideo oder Playlist)",
+        "label_custom_title": "Titel (optional)",
+        "placeholder_auto": "Leer = Automatisch",
+        "summary_shows_movies": "Sendungen / Filme",
+        "summary_entries": "Einträge",
+        "summary_subs": "Abos",
+        "btn_jf_sync": "Jellyfin Sync",
+        "heading_subs": "Abos",
+        "btn_sub_cancel": "Abo beenden",
+        "btn_download_season": "⬇️ Ganze Staffel als MP4 laden",
+        "btn_download_single": "Als MP4 laden",
+        "heading_library": "Bestand",
+        "no_entries_yet": "Noch keine Einträge vorhanden.",
+        "show_entries_toggle": "Einträge anzeigen",
+        "setting_language": "Sprache / Language",
+        "setting_media_root": "Medienpfad (Container)",
+        "setting_base_url": "Basis-URL (Container)",
+        "setting_jf_url": "Jellyfin URL",
+        "setting_jf_api": "Jellyfin API-Key",
+        "setting_default_mode": "Standard-Modus Suche/Import",
+        "setting_catalog_mode": "Standard-Modus Auto-Katalog",
+        "setting_interval": "Sync-Intervall (Stunden)",
+        "setting_proxy": "Proxy-Redirect in .strm",
+        "setting_cleanup": "Abgelaufene .strm automatisch löschen",
+        "btn_test_jf": "Jellyfin testen",
+        "testing": "Teste...",
+        "saved_msg": "Gespeichert:",
+        "folder_prefix": "Ordner:",
+        # Kategorien
+        "cat_filme": "Spielfilme",
+        "cat_krimi": "Krimi & Spannung",
+        "cat_kochen": "Kochen, Genuss & Besseresser",
+        "cat_verbraucher": "Verbraucher, Finanzen & Tests",
+        "cat_doku": "Dokus & Geschichte",
+        "cat_wissen": "Wissenschaft & Technik",
+        "cat_natur": "Natur, Tiere & Umwelt",
+        "cat_reise": "Reise, Heimat & Eisenbahn",
+        "cat_gesundheit": "Gesundheit & Medizin",
+        "cat_satire": "Satire & Comedy",
+        "cat_talk": "Talkshows & Diskurs",
+        "cat_reportage": "Reportagen & Investigativ",
+        "cat_kultur": "Kultur, Musik & Konzerte",
+        "cat_kinder": "Kinder & Familie",
+        "cat_sport": "Sport & Sportschau",
+        "cat_eigene": "Eigene"
+    }
+}
+
+# 15 saubere, nicht-überlappende Rubriken
 CATALOG_PRESETS = {
     "filme": {
-        "title": "Spielfilme",
+        "title_key": "cat_filme",
         "category": "Filme",
         "is_movie": True,
         "shows": [
             {"title": "Filme im Ersten", "channel": "ARD"},
             {"title": "Der Fernsehfilm der Woche", "channel": "ZDF"},
             {"title": "Arte Kino", "channel": "ARTE.DE"},
-            {"title": "Spielfilm", "channel": "3sat"},
-            {"title": "Sommerkino im Ersten", "channel": "ARD"}
+            {"title": "Spielfilm", "channel": "3sat"}
         ]
     },
     "krimi": {
-        "title": "Krimi & Spannung",
+        "title_key": "cat_krimi",
         "category": "Serien",
         "is_movie": False,
         "shows": [
@@ -71,11 +267,10 @@ CATALOG_PRESETS = {
         ]
     },
     "kochen": {
-        "title": "Kochen, Genuss & Besseresser",
+        "title_key": "cat_kochen",
         "category": "Kochen-Ernaehrung",
         "is_movie": False,
         "shows": [
-            {"title": "ZDFbesseresser", "channel": "ZDF"},
             {"title": "Besseresser", "channel": "ZDF"},
             {"title": "Die Küchenschlacht", "channel": "ZDF"},
             {"title": "Der Vorkoster", "channel": "WDR"},
@@ -86,13 +281,12 @@ CATALOG_PRESETS = {
         ]
     },
     "verbraucher": {
-        "title": "Verbraucher, Finanzen & Tests",
+        "title_key": "cat_verbraucher",
         "category": "Verbraucher",
         "is_movie": False,
         "shows": [
             {"title": "WISO", "channel": "ZDF"},
-            {"title": "Markt", "channel": "NDR"},
-            {"title": "Markt", "channel": "WDR"},
+            {"title": "Markt", "channel": ""},
             {"title": "Marktcheck", "channel": "SWR"},
             {"title": "Plusminus", "channel": "ARD"},
             {"title": "Servicezeit", "channel": "WDR"},
@@ -101,7 +295,7 @@ CATALOG_PRESETS = {
         ]
     },
     "doku": {
-        "title": "Dokus & Geschichte",
+        "title_key": "cat_doku",
         "category": "Dokus",
         "is_movie": False,
         "shows": [
@@ -109,12 +303,11 @@ CATALOG_PRESETS = {
             {"title": "Terra X History", "channel": "ZDF"},
             {"title": "ZDFinfo Doku", "channel": "ZDF"},
             {"title": "Feuer & Flamme", "channel": "WDR"},
-            {"title": "Die großen Kriminalfälle", "channel": "ARD"},
-            {"title": "ZDFinfo", "channel": "ZDF"}
+            {"title": "Die großen Kriminalfälle", "channel": "ARD"}
         ]
     },
     "wissen": {
-        "title": "Wissenschaft & Technik",
+        "title_key": "cat_wissen",
         "category": "Wissen",
         "is_movie": False,
         "shows": [
@@ -127,7 +320,7 @@ CATALOG_PRESETS = {
         ]
     },
     "natur": {
-        "title": "Natur, Tiere & Umwelt",
+        "title_key": "cat_natur",
         "category": "Dokus",
         "is_movie": False,
         "shows": [
@@ -139,7 +332,7 @@ CATALOG_PRESETS = {
         ]
     },
     "reise": {
-        "title": "Reise, Heimat & Eisenbahn",
+        "title_key": "cat_reise",
         "category": "Reise-Heimat",
         "is_movie": False,
         "shows": [
@@ -153,7 +346,7 @@ CATALOG_PRESETS = {
         ]
     },
     "gesundheit": {
-        "title": "Gesundheit & Medizin",
+        "title_key": "cat_gesundheit",
         "category": "Gesundheit",
         "is_movie": False,
         "shows": [
@@ -165,7 +358,7 @@ CATALOG_PRESETS = {
         ]
     },
     "satire": {
-        "title": "Satire & Comedy",
+        "title_key": "cat_satire",
         "category": "Satire-Talk",
         "is_movie": False,
         "shows": [
@@ -178,7 +371,7 @@ CATALOG_PRESETS = {
         ]
     },
     "talk": {
-        "title": "Talkshows & Diskurs",
+        "title_key": "cat_talk",
         "category": "Satire-Talk",
         "is_movie": False,
         "shows": [
@@ -193,7 +386,7 @@ CATALOG_PRESETS = {
         ]
     },
     "reportage": {
-        "title": "Reportagen & Investigativ",
+        "title_key": "cat_reportage",
         "category": "Reportagen",
         "is_movie": False,
         "shows": [
@@ -207,7 +400,7 @@ CATALOG_PRESETS = {
         ]
     },
     "kultur": {
-        "title": "Kultur, Musik & Konzerte",
+        "title_key": "cat_kultur",
         "category": "Kultur",
         "is_movie": False,
         "shows": [
@@ -220,7 +413,7 @@ CATALOG_PRESETS = {
         ]
     },
     "kinder": {
-        "title": "Kinder & Familie",
+        "title_key": "cat_kinder",
         "category": "Kinder",
         "is_movie": False,
         "shows": [
@@ -234,7 +427,7 @@ CATALOG_PRESETS = {
         ]
     },
     "sport": {
-        "title": "Sport & Sportschau",
+        "title_key": "cat_sport",
         "category": "Sport",
         "is_movie": False,
         "shows": [
@@ -247,6 +440,7 @@ CATALOG_PRESETS = {
 }
 
 DEFAULT_CONFIG = {
+    "language": "en",
     "media_root": "/media",
     "base_url": "http://DEINE_OMV_IP:8082",
     "jellyfin_url": "http://DEINE_OMV_IP:8096",
@@ -262,6 +456,11 @@ DEFAULT_CONFIG = {
     "catalog_max_episodes_per_show": 10,
     "catalog_auto_sync": True
 }
+
+
+def t(key: str, lang: str = "en") -> str:
+    lang_dict = TRANSLATIONS.get(lang, TRANSLATIONS["en"])
+    return lang_dict.get(key, TRANSLATIONS["en"].get(key, key))
 
 
 @app.middleware("http")
@@ -289,15 +488,39 @@ def run_tracked_cmd(cmd: List[str], timeout: int = 600) -> subprocess.CompletedP
                 active_procs.remove(p)
 
 
-def clean_title(title: str) -> str:
-    t = re.sub(r'[\(\[\{]\s*(?:hörfassung|audiodeskription|ad|dgs|gebärdensprache|barrierefrei|untertitel|ov|omdu)\s*[\)\]\}]', '', title or '', flags=re.IGNORECASE)
-    t = re.sub(r'\s+', ' ', t).strip(' -:')
-    return t or (title or 'Unbenannt')
+def normalize_title(show_title: str, ep_title: str) -> str:
+    t_val = ep_title or ''
+    # Remove accessibility tags
+    t_val = re.sub(r'[\(\[\{]\s*(?:hörfassung|audiodeskription|ad|dgs|gebärdensprache|barrierefrei|untertitel|ov|omdu|originalversion)\s*[\)\]\}]', '', t_val, flags=re.IGNORECASE)
+    # Remove show name prefix: e.g. 'Tatort: ...', 'Tatort - ...', 'Tatort (1205): ...'
+    s_esc = re.escape(show_title.strip())
+    t_val = re.sub(r'^' + s_esc + r'(?:\s*[\(\[]?\d+[\)\]]?)?\s*[:\-\|]\s*', '', t_val, flags=re.IGNORECASE)
+    t_val = re.sub(r'^(?:zdf|ard|ndr|wdr|mdr|swr|br|hr|rbb|arte|3sat)\s*besseresser\s*[:\-\|]\s*', '', t_val, flags=re.IGNORECASE)
+    t_val = re.sub(r'^besseresser\s*[:\-\|]\s*', '', t_val, flags=re.IGNORECASE)
+    # Remove 'Folge 123:' or 'Episode 123:' or '(123)'
+    t_val = re.sub(r'^(?:folge|episode|s\d+\s*e\d+)\s*[:\-\|\s]?\s*\d*\s*[:\-\|]?\s*', '', t_val, flags=re.IGNORECASE)
+    t_val = re.sub(r'^\(\d+\)\s*[:\-\|]?\s*', '', t_val, flags=re.IGNORECASE)
+    # Remove dates like 'vom dd.mm.yyyy' or '(dd.mm.yyyy)'
+    t_val = re.sub(r'[\s\(]+(?:vom\s+)?\d{1,2}\.\d{1,2}\.\d{2,4}[\)]?', '', t_val, flags=re.IGNORECASE)
+    t_val = re.sub(r'\s+', ' ', t_val).strip(' -:.,')
+    return t_val.lower() or (ep_title or '').lower().strip()
+
+
+def clean_display_title(show_title: str, ep_title: str) -> str:
+    t_val = (ep_title or '').strip()
+    t_val = re.sub(r'[\(\[\{]\s*(?:hörfassung|audiodeskription|ad|dgs|gebärdensprache|barrierefrei|untertitel|ov|omdu|originalversion)\s*[\)\]\}]', '', t_val, flags=re.IGNORECASE)
+    s_esc = re.escape(show_title.strip())
+    t_val = re.sub(r'^' + s_esc + r'(?:\s*[\(\[]?\d+[\)\]]?)?\s*[:\-\|]\s*', '', t_val, flags=re.IGNORECASE)
+    t_val = re.sub(r'^(?:zdf|ard|ndr|wdr|mdr|swr|br|hr|rbb|arte|3sat)\s*besseresser\s*[:\-\|]\s*', '', t_val, flags=re.IGNORECASE)
+    t_val = re.sub(r'^(?:folge|episode)\s*\d*\s*[:\-\|]?\s*', '', t_val, flags=re.IGNORECASE)
+    t_val = re.sub(r'[\s\(]+(?:vom\s+)?\d{1,2}\.\d{1,2}\.\d{2,4}[\)]?$', '', t_val, flags=re.IGNORECASE)
+    t_val = re.sub(r'\s+', ' ', t_val).strip(' -:.,')
+    return t_val or ep_title or 'Unbenannt'
 
 
 def is_accessibility_version(item: dict) -> bool:
-    t = (item.get("title") or "") + " " + (item.get("description") or "")
-    return bool(re.search(r'hörfassung|audiodeskription|gebärdensprache|\bdgs\b', t, re.IGNORECASE))
+    t_text = (item.get("title") or "") + " " + (item.get("description") or "")
+    return bool(re.search(r'hörfassung|audiodeskription|gebärdensprache|\bdgs\b', t_text, re.IGNORECASE))
 
 
 def load_config() -> dict:
@@ -307,6 +530,8 @@ def load_config() -> dict:
             cfg.update(json.loads(CONFIG_FILE.read_text(encoding="utf-8")))
         except Exception:
             pass
+    if not cfg.get("language") or cfg.get("language") not in ("en", "de"):
+        cfg["language"] = "en"
     return cfg
 
 
@@ -329,23 +554,31 @@ def load_state() -> dict:
 
     for eid, ent in entries.items():
         s_title = ent.get("show") or "Unbekannt"
-        e_title = clean_title(ent.get("title") or "")
-        key = (s_title.lower(), e_title.lower())
+        raw_t = ent.get("title") or ""
+        norm_s = s_title.strip().lower()
+        norm_e = normalize_title(s_title, raw_t)
+        key = (norm_s, norm_e)
+
+        clean_t = clean_display_title(s_title, raw_t)
+        if clean_t != raw_t:
+            ent["title"] = clean_t
+            changed = True
 
         if key not in cleaned_entries:
             cleaned_entries[key] = (eid, ent)
         else:
             prev_eid, prev_ent = cleaned_entries[key]
+            # Behalte die MP4-Version vor STRM
             if ent.get("mode") == "mp4" and prev_ent.get("mode") != "mp4":
                 try:
-                    Path(prev_ent["file_path"]).unlink(missing_ok=True)
+                    Path(prev_ent.get("file_path", "")).unlink(missing_ok=True)
                 except Exception:
                     pass
                 cleaned_entries[key] = (eid, ent)
                 changed = True
             else:
                 try:
-                    Path(ent["file_path"]).unlink(missing_ok=True)
+                    Path(ent.get("file_path", "")).unlink(missing_ok=True)
                 except Exception:
                     pass
                 changed = True
@@ -421,6 +654,41 @@ def query_mediathek(search_term: str, channel: str = "", size: int = 80) -> List
     data = resp.json()
     return data.get("result", {}).get("results", [])
 
+
+def query_archive_org(search_term: str, size: int = 40) -> List[dict]:
+    params = {
+        "q": f"mediatype:movies AND ({search_term})",
+        "fl[]": ["identifier", "title", "year", "description", "downloads"],
+        "sort[]": "downloads desc",
+        "rows": size,
+        "page": 1,
+        "output": "json"
+    }
+    try:
+        resp = requests.get(ARCHIVE_API_URL, params=params, headers={"User-Agent": USER_AGENT}, timeout=20)
+        resp.raise_for_status()
+        docs = resp.json().get("response", {}).get("docs", [])
+        results = []
+        for d in docs:
+            ident = d.get("identifier")
+            if not ident:
+                continue
+            results.append({
+                "title": d.get("title") or ident,
+                "topic": "Internet Archive",
+                "channel": "Archive.org",
+                "description": d.get("description") or "",
+                "year": str(d.get("year") or ""),
+                "identifier": ident,
+                "url_website": f"https://archive.org/details/{ident}",
+                "url_video": f"https://archive.org/download/{ident}/{ident}.mp4",
+                "timestamp": int(time.time()),
+                "duration": 0
+            })
+        return results
+    except Exception as e:
+        print(f"[Archive Query] {e}")
+        return []
 
 def pick_best_mvw_url(item: dict) -> str:
     return item.get("url_video_hd") or item.get("url_video") or item.get("url_video_low") or ""
@@ -585,13 +853,16 @@ def import_mediathek_items(
     mode: str,
     subscribe: bool = False,
     category: str = "Serien",
-    is_movie: bool = False
+    is_movie: bool = False,
+    provider: str = "Mediathek"
 ):
     cfg = load_config()
+    lang = cfg.get("language", "en")
     state = load_state()
     media_root = Path(cfg.get("media_root", "/media"))
 
-    target_category_dir = media_root / sanitize_filename(category or "Serien")
+    target_prov_dir = media_root / sanitize_filename(provider or "Mediathek")
+    target_category_dir = target_prov_dir / sanitize_filename(category or "Serien")
     target_category_dir.mkdir(parents=True, exist_ok=True)
 
     sorted_items = sorted(
@@ -602,10 +873,13 @@ def import_mediathek_items(
     deduped_items = []
     seen_keys = set()
     for it in sorted_items:
-        c_title = clean_title(it.get("title") or "")
-        key = c_title.lower()
-        if key not in seen_keys:
-            seen_keys.add(key)
+        raw_t = it.get("title") or ""
+        norm_key = normalize_title(show_title, raw_t)
+        v_url = it.get("url_video") or it.get("url_video_hd") or ""
+        if norm_key not in seen_keys and (not v_url or v_url not in seen_keys):
+            seen_keys.add(norm_key)
+            if v_url:
+                seen_keys.add(v_url)
             deduped_items.append(it)
 
     progress_state.update({
@@ -621,11 +895,11 @@ def import_mediathek_items(
         if is_movie:
             for idx, it in enumerate(deduped_items, start=1):
                 if cancel_requested.is_set():
-                    progress_state["last_msg"] = "Vorgang abgebrochen."
+                    progress_state["last_msg"] = t("msg_cancelled", lang)
                     break
 
                 raw_title = it.get("title") or show_title
-                movie_title = clean_title(raw_title)
+                movie_title = clean_display_title(show_title, raw_title)
                 stream_url = pick_best_mvw_url(it)
                 if not stream_url:
                     continue
@@ -684,7 +958,8 @@ def import_mediathek_items(
 
                 state["entries"][entry_id] = {
                     "id": entry_id,
-                    "source": "mediathek",
+                    "source": provider.lower(),
+                    "provider": provider,
                     "show": show_title,
                     "channel": channel or it.get("channel", ""),
                     "title": movie_title,
@@ -704,7 +979,8 @@ def import_mediathek_items(
                 progress_state["percent"] = int((idx / max(1, len(deduped_items))) * 100)
 
         else:
-            folder_name = sanitize_filename(f"{show_title} ({channel})" if channel else show_title)
+            # Ordnername einheitlich nach Sendung (ohne Senderzusatz) um doppelte Ordner zu vermeiden
+            folder_name = sanitize_filename(show_title)
             show_dir = target_category_dir / folder_name
             season_dir = show_dir / "Season 01"
             season_dir.mkdir(parents=True, exist_ok=True)
@@ -718,20 +994,21 @@ def import_mediathek_items(
 
             for idx, it in enumerate(deduped_items, start=1):
                 if cancel_requested.is_set():
-                    progress_state["last_msg"] = "Vorgang abgebrochen."
+                    progress_state["last_msg"] = t("msg_cancelled", lang)
                     break
 
                 raw_ep_title = it.get("title") or f"Folge {idx}"
-                ep_title = clean_title(raw_ep_title)
+                ep_title = clean_display_title(show_title, raw_ep_title)
                 stream_url = pick_best_mvw_url(it)
                 if not stream_url:
                     continue
 
                 safe_ep = sanitize_filename(ep_title, max_len=80)
+                # Konsistenter Dateiname basierend auf gereinigtem Episodentitel
                 base_name = f"{sanitize_filename(show_title, max_len=50)} - {safe_ep}"
                 base_path = season_dir / base_name
 
-                entry_id = make_entry_id(f"mvw_{sanitize_filename(show_title)}_{safe_ep}")
+                entry_id = make_entry_id(f"mvw_{sanitize_filename(show_title)}_{normalize_title(show_title, ep_title)}")
 
                 ts = it.get("timestamp") or 0
                 aired = datetime.fromtimestamp(ts).strftime("%Y-%m-%d") if ts else ""
@@ -784,7 +1061,8 @@ def import_mediathek_items(
 
                 state["entries"][entry_id] = {
                     "id": entry_id,
-                    "source": "mediathek",
+                    "source": provider.lower(),
+                    "provider": provider,
                     "show": show_title,
                     "channel": channel or it.get("channel", ""),
                     "title": ep_title,
@@ -819,17 +1097,19 @@ def import_mediathek_items(
 
         trigger_jellyfin_refresh(cfg)
         if not cancel_requested.is_set():
-            progress_state["last_msg"] = f"Fertig: {show_title} ({len(deduped_items)} Einträge)"
+            progress_state["last_msg"] = f"OK: {show_title} ({len(deduped_items)})"
     finally:
         progress_state["active"] = False
 
 
-def import_custom_url(url: str, custom_show_name: str, mode: str, category: str = "Eigene"):
+def import_custom_url(url: str, custom_show_name: str, mode: str, category: str = "Eigene", provider: str = "YouTube"):
     cfg = load_config()
+    lang = cfg.get("language", "en")
     state = load_state()
     media_root = Path(cfg.get("media_root", "/media"))
 
-    target_category_dir = media_root / sanitize_filename(category or "Eigene")
+    target_prov_dir = media_root / sanitize_filename(provider or "YouTube")
+    target_category_dir = target_prov_dir / sanitize_filename(category or "General")
     target_category_dir.mkdir(parents=True, exist_ok=True)
 
     progress_state.update({
@@ -837,7 +1117,7 @@ def import_custom_url(url: str, custom_show_name: str, mode: str, category: str 
         "percent": 0,
         "done": 0,
         "total": 1,
-        "current": "Metadaten laden...",
+        "current": t("progress_working", lang),
         "last_msg": ""
     })
 
@@ -845,13 +1125,13 @@ def import_custom_url(url: str, custom_show_name: str, mode: str, category: str 
         cmd_meta = ["yt-dlp", "-J", "--flat-playlist", url]
         res = run_tracked_cmd(cmd_meta, timeout=40)
         if res.returncode != 0:
-            raise ValueError(f"yt-dlp Fehler: {res.stderr[:200]}")
+            raise ValueError(f"yt-dlp: {res.stderr[:200]}")
 
         meta = json.loads(res.stdout)
         is_playlist = "entries" in meta and bool(meta["entries"])
         raw_items = meta["entries"] if is_playlist else [meta]
 
-        detected_title = custom_show_name.strip() or meta.get("title") or "Eigener Import"
+        detected_title = custom_show_name.strip() or meta.get("title") or "Import"
         folder_name = sanitize_filename(detected_title)
         show_dir = target_category_dir / folder_name
         season_dir = show_dir / "Season 01"
@@ -863,10 +1143,10 @@ def import_custom_url(url: str, custom_show_name: str, mode: str, category: str 
 
         for idx, it in enumerate(raw_items, start=1):
             if cancel_requested.is_set():
-                progress_state["last_msg"] = "Vorgang abgebrochen."
+                progress_state["last_msg"] = t("msg_cancelled", lang)
                 break
 
-            ep_title = clean_title(it.get("title") or f"Folge {idx}")
+            ep_title = clean_display_title(detected_title, it.get("title") or f"Folge {idx}")
             item_url = it.get("webpage_url") or it.get("url") or url
             progress_state["current"] = f"{ep_title} ({idx}/{len(raw_items)})"
 
@@ -927,7 +1207,8 @@ def import_custom_url(url: str, custom_show_name: str, mode: str, category: str 
 
             state["entries"][entry_id] = {
                 "id": entry_id,
-                "source": "custom_url",
+                "source": provider.lower(),
+                "provider": provider,
                 "show": detected_title,
                 "channel": it.get("extractor_key") or "Web",
                 "title": ep_title,
@@ -949,9 +1230,9 @@ def import_custom_url(url: str, custom_show_name: str, mode: str, category: str 
 
         trigger_jellyfin_refresh(cfg)
         if not cancel_requested.is_set():
-            progress_state["last_msg"] = f"Fertig: {detected_title} ({len(raw_items)} Folgen)"
+            progress_state["last_msg"] = f"OK: {detected_title} ({len(raw_items)})"
     except Exception as e:
-        progress_state["last_msg"] = f"Fehler beim Import: {e}"
+        progress_state["last_msg"] = f"Error: {e}"
     finally:
         progress_state["active"] = False
 
@@ -1017,21 +1298,24 @@ def download_single_entry_mp4(entry: dict) -> bool:
 def run_show_download_all(show_name: str):
     cancel_requested.clear()
     cfg = load_config()
+    lang = cfg.get("language", "en")
     state = load_state()
+
+    clean_show = re.sub(r"\s*\([^\)]+\)$", "", show_name).strip().lower()
 
     to_download = [
         eid for eid, ent in state.get("entries", {}).items()
-        if ent.get("show") == show_name and ent.get("mode") != "mp4"
+        if (re.sub(r"\s*\([^\)]+\)$", "", ent.get("show") or "").strip().lower() == clean_show) and ent.get("mode") != "mp4"
     ]
 
     if not to_download:
-        progress_state["last_msg"] = f"Alle Folgen von '{show_name}' sind bereits als MP4 geladen."
+        progress_state["last_msg"] = f"OK: {show_name} (MP4)"
         return
 
     progress_state.update({
         "active": True,
         "percent": 0,
-        "current": f"Staffel-Download: {show_name} (0/{len(to_download)})",
+        "current": f"Download: {show_name} (0/{len(to_download)})",
         "done": 0,
         "total": len(to_download),
         "last_msg": ""
@@ -1041,7 +1325,7 @@ def run_show_download_all(show_name: str):
     try:
         for idx, eid in enumerate(to_download, start=1):
             if cancel_requested.is_set():
-                progress_state["last_msg"] = f"Download von '{show_name}' abgebrochen."
+                progress_state["last_msg"] = t("msg_download_cancelled", lang)
                 break
 
             st = load_state()
@@ -1066,13 +1350,13 @@ def run_show_download_all(show_name: str):
 
         st = load_state()
         for sub in st.get("subscriptions", {}).values():
-            if sub.get("show") == show_name:
+            if re.sub(r"\s*\([^\)]+\)$", "", sub.get("show") or "").strip().lower() == clean_show:
                 sub["mode"] = "mp4"
         save_state(st)
 
         trigger_jellyfin_refresh(cfg)
         if not cancel_requested.is_set():
-            progress_state["last_msg"] = f"Staffel-Download fertig: {show_name} ({downloaded}/{len(to_download)} Folgen gespeichert)"
+            progress_state["last_msg"] = f"OK: {show_name} ({downloaded}/{len(to_download)})"
     finally:
         progress_state["active"] = False
 
@@ -1124,6 +1408,7 @@ def run_subscription_sync():
 def run_catalog_sync():
     cancel_requested.clear()
     cfg = load_config()
+    lang = cfg.get("language", "en")
     if not cfg.get("catalog_enabled", True):
         return
 
@@ -1157,16 +1442,16 @@ def run_catalog_sync():
 
     seen = set()
     unique_tasks = []
-    for t in tasks:
-        k = (t["title"].lower(), t.get("channel", "").lower())
+    for t_item in tasks:
+        k = (t_item["title"].lower(), t_item.get("channel", "").lower())
         if k not in seen:
             seen.add(k)
-            unique_tasks.append(t)
+            unique_tasks.append(t_item)
 
     progress_state.update({
         "active": True,
         "percent": 0,
-        "current": f"Katalog-Sync ({len(unique_tasks)} Rubriken)...",
+        "current": f"Sync ({len(unique_tasks)})...",
         "done": 0,
         "total": len(unique_tasks),
         "last_msg": ""
@@ -1175,7 +1460,7 @@ def run_catalog_sync():
     try:
         for idx, task in enumerate(unique_tasks, start=1):
             if cancel_requested.is_set():
-                progress_state["last_msg"] = "Katalog-Sync abgebrochen."
+                progress_state["last_msg"] = t("msg_catalog_cancelled", lang)
                 break
 
             s_title = task["title"]
@@ -1207,7 +1492,7 @@ def run_catalog_sync():
 
         trigger_jellyfin_refresh(cfg)
         if not cancel_requested.is_set():
-            progress_state["last_msg"] = f"Katalog fertig: {len(unique_tasks)} Rubriken aktualisiert ({cat_mode.upper()})"
+            progress_state["last_msg"] = f"OK: {len(unique_tasks)} ({cat_mode.upper()})"
     finally:
         progress_state["active"] = False
 
@@ -1243,7 +1528,7 @@ def get_progress():
 
 
 @app.post("/api/cancel")
-def cancel_current_operation():
+def cancel_current_operation(tab: str = "library"):
     cancel_requested.set()
     with procs_lock:
         for p in list(active_procs):
@@ -1252,8 +1537,17 @@ def cancel_current_operation():
             except Exception:
                 pass
     progress_state["active"] = False
-    progress_state["last_msg"] = "Vorgang abgebrochen."
-    return RedirectResponse("/?tab=library", status_code=303)
+    progress_state["last_msg"] = "Cancelled."
+    return RedirectResponse(f"/?tab={tab}", status_code=303)
+
+
+@app.get("/set-language/{lang}")
+def route_set_language(lang: str, tab: str = "catalog"):
+    if lang in ("de", "en"):
+        cfg = load_config()
+        cfg["language"] = lang
+        save_config(cfg)
+    return RedirectResponse(f"/?tab={tab}", status_code=303)
 
 
 @app.get("/api/test-jellyfin")
@@ -1263,7 +1557,7 @@ def api_test_jellyfin():
         r = jellyfin_request("GET", "/System/Info", cfg)
         r.raise_for_status()
         info = r.json()
-        return {"ok": True, "msg": f"Verbunden mit {info.get('ServerName')} (v{info.get('Version')})"}
+        return {"ok": True, "msg": f"OK: {info.get('ServerName')} (v{info.get('Version')})"}
     except Exception as e:
         return {"ok": False, "msg": str(e)}
 
@@ -1325,6 +1619,7 @@ def route_catalog_delete_custom(show_title: str = Form(...)):
 
 @app.post("/settings")
 def update_settings(
+    language: str = Form("en"),
     media_root: str = Form("/media"),
     base_url: str = Form(...),
     jellyfin_url: str = Form(""),
@@ -1337,6 +1632,7 @@ def update_settings(
 ):
     cfg = load_config()
     cfg.update({
+        "language": language if language in ("de", "en") else "en",
         "media_root": media_root.strip() or "/media",
         "base_url": base_url.strip().rstrip("/"),
         "jellyfin_url": jellyfin_url.strip().rstrip("/"),
@@ -1378,14 +1674,38 @@ def route_import_url(
     url: str = Form(...),
     show_name: str = Form(""),
     mode: str = Form("strm"),
-    category: str = Form("Eigene")
+    category: str = Form("General"),
+    provider: str = Form("YouTube")
 ):
     cancel_requested.clear()
     threading.Thread(
         target=import_custom_url,
-        args=(url.strip(), show_name, mode, category),
+        args=(url.strip(), show_name, mode, category, provider),
         daemon=True
     ).start()
+    return RedirectResponse("/?tab=library", status_code=303)
+
+@app.post("/import/archive")
+def route_import_archive(
+    query_text: str = Form(...),
+    category: str = Form("Classics"),
+    mode: str = Form("strm"),
+    max_items: int = Form(10)
+):
+    cancel_requested.clear()
+    def _job():
+        items = query_archive_org(query_text.strip(), size=max_items)
+        if items:
+            import_mediathek_items(
+                show_title=query_text.strip(),
+                channel="Archive.org",
+                items=items,
+                mode=mode,
+                category=category,
+                is_movie=True,
+                provider="Archive"
+            )
+    threading.Thread(target=_job, daemon=True).start()
     return RedirectResponse("/?tab=library", status_code=303)
 
 
@@ -1399,7 +1719,8 @@ def upgrade_to_mp4(entry_id: str):
     cancel_requested.clear()
     def _job():
         cfg = load_config()
-        progress_state.update({"active": True, "percent": 20, "current": f"MP4-Download: {entry['title']}", "done": 0, "total": 1})
+        lang = cfg.get("language", "en")
+        progress_state.update({"active": True, "percent": 20, "current": f"MP4: {entry['title']}", "done": 0, "total": 1})
         try:
             ok = download_single_entry_mp4(entry)
             if ok and not cancel_requested.is_set():
@@ -1408,9 +1729,9 @@ def upgrade_to_mp4(entry_id: str):
                 st["entries"][entry_id]["file_path"] = str(Path(entry["base_path"]).with_suffix(".mp4"))
                 save_state(st)
                 trigger_jellyfin_refresh(cfg)
-                progress_state["last_msg"] = f"Gespeichert: {entry['title']}"
+                progress_state["last_msg"] = f"{t('saved_msg', lang)} {entry['title']}"
             elif cancel_requested.is_set():
-                progress_state["last_msg"] = "Download abgebrochen."
+                progress_state["last_msg"] = t("msg_download_cancelled", lang)
         finally:
             progress_state["percent"] = 100
             progress_state["active"] = False
@@ -1462,8 +1783,11 @@ def delete_show(show_name: str = Form(...)):
     removed_count = 0
     show_dirs_to_clean = set()
 
+    clean_target = re.sub(r"\s*\([^\)]+\)$", "", show_name).strip().lower()
+
     for eid, entry in list(state.get("entries", {}).items()):
-        if (entry.get("show") or "").strip().lower() == show_name.strip().lower():
+        e_show = re.sub(r"\s*\([^\)]+\)$", "", entry.get("show") or "").strip().lower()
+        if e_show == clean_target:
             removed_count += 1
             base = Path(entry.get("base_path", ""))
             for suffix in (".strm", ".mp4", ".nfo", ".de.srt", ".de.vtt"):
@@ -1481,23 +1805,29 @@ def delete_show(show_name: str = Form(...)):
         shutil.rmtree(sdir, ignore_errors=True)
 
     for sub_id, sub in list(state.get("subscriptions", {}).items()):
-        if (sub.get("show") or "").strip().lower() == show_name.strip().lower():
+        s_show = re.sub(r"\s*\([^\)]+\)$", "", sub.get("show") or "").strip().lower()
+        if s_show == clean_target:
             del state["subscriptions"][sub_id]
 
     media_root = Path(cfg.get("media_root", "/media"))
     safe_show = sanitize_filename(show_name)
-    if (media_root / safe_show).exists():
-        shutil.rmtree(media_root / safe_show, ignore_errors=True)
+    clean_safe_show = sanitize_filename(re.sub(r"\s*\([^\)]+\)$", "", show_name).strip())
+
     if media_root.exists():
-        for cat_dir in media_root.iterdir():
-            if cat_dir.is_dir():
-                target_show_dir = cat_dir / safe_show
-                if target_show_dir.exists():
-                    shutil.rmtree(target_show_dir, ignore_errors=True)
+        for s_name in (safe_show, clean_safe_show):
+            if (media_root / s_name).exists():
+                shutil.rmtree(media_root / s_name, ignore_errors=True)
+            for l1 in media_root.iterdir():
+                if l1.is_dir():
+                    if (l1 / s_name).exists():
+                        shutil.rmtree(l1 / s_name, ignore_errors=True)
+                    for l2 in l1.iterdir():
+                        if l2.is_dir() and (l2 / s_name).exists():
+                            shutil.rmtree(l2 / s_name, ignore_errors=True)
 
     save_state(state)
     trigger_jellyfin_refresh(cfg)
-    progress_state["last_msg"] = f"Gelöscht: {show_name} ({removed_count} Einträge)"
+    progress_state["last_msg"] = f"OK: {show_name} (-{removed_count})"
     return RedirectResponse("/?tab=library", status_code=303)
 
 
@@ -1512,30 +1842,44 @@ def delete_sub(sub_id: str):
 @app.get("/", response_class=HTMLResponse)
 def index(tab: str = "catalog", q: str = "", channel: str = ""):
     cfg = load_config()
+    lang = cfg.get("language", "en")
     state = load_state()
     entries = list(state.get("entries", {}).values())
     subs = list(state.get("subscriptions", {}).values())
 
+    # Gruppierung ohne doppelte Serien und ohne doppelte Folgen
     shows_map: Dict[str, dict] = {}
     for e in entries:
-        s_title = e.get("show") or "Unbekannt"
-        if s_title not in shows_map:
-            shows_map[s_title] = {
-                "title": s_title,
-                "channel": e.get("channel") or "Mediathek",
-                "category": e.get("category") or "Serien",
+        raw_show = e.get("show") or "Unbekannt"
+        # Vereinheitliche z. B. 'Tatort (ARD)' und 'Tatort'
+        clean_show_title = re.sub(r"\s*\([^\)]+\)$", "", raw_show).strip() or raw_show.strip()
+        prov = e.get("provider") or "Mediathek"
+        show_key = f"{prov.lower()}_{clean_show_title.lower()}"
+
+        if show_key not in shows_map:
+            shows_map[show_key] = {
+                "title": clean_show_title,
+                "provider": prov,
+                "channel": e.get("channel") or prov,
+                "category": e.get("category") or "General",
                 "episodes": [],
+                "seen_episodes": set(),
                 "latest_added": e.get("added_at") or 0,
                 "has_mp4": False,
                 "has_strm": False
             }
-        shows_map[s_title]["episodes"].append(e)
-        if (e.get("added_at") or 0) > shows_map[s_title]["latest_added"]:
-            shows_map[s_title]["latest_added"] = e.get("added_at") or 0
+
+        ep_norm = normalize_title(clean_show_title, e.get("title") or "")
+        if ep_norm not in shows_map[show_key]["seen_episodes"]:
+            shows_map[show_key]["seen_episodes"].add(ep_norm)
+            shows_map[show_key]["episodes"].append(e)
+
+        if (e.get("added_at") or 0) > shows_map[show_key]["latest_added"]:
+            shows_map[show_key]["latest_added"] = e.get("added_at") or 0
         if e.get("mode") == "mp4":
-            shows_map[s_title]["has_mp4"] = True
+            shows_map[show_key]["has_mp4"] = True
         else:
-            shows_map[s_title]["has_strm"] = True
+            shows_map[show_key]["has_strm"] = True
 
     sorted_shows = sorted(shows_map.values(), key=lambda x: x["latest_added"], reverse=True)
     count_strm = sum(1 for e in entries if e.get("mode") != "mp4")
@@ -1551,11 +1895,12 @@ def index(tab: str = "catalog", q: str = "", channel: str = ""):
     for p_id, p_info in CATALOG_PRESETS.items():
         is_checked = p_id in active_presets
         shows_list_str = ", ".join(s["title"] for s in p_info["shows"])
+        p_title = t(p_info.get("title_key", ""), lang) or p_info.get("category", "")
         catalog_cards_html += f"""
         <div class="preset-row">
             <label class="preset-label">
                 <input type="checkbox" name="active_presets" value="{p_id}" {'checked' if is_checked else ''}>
-                <strong>{html.escape(p_info['title'])}</strong>
+                <strong>{html.escape(p_title)}</strong>
                 <span class="cat-pill">{html.escape(p_info['category'])}</span>
             </label>
             <div class="shows-preview">{html.escape(shows_list_str)}</div>
@@ -1573,7 +1918,7 @@ def index(tab: str = "catalog", q: str = "", channel: str = ""):
             <td style="text-align:right;">
                 <form method="post" action="/catalog/delete-custom" style="display:inline;">
                     <input type="hidden" name="show_title" value="{html.escape(title)}">
-                    <button type="submit" class="btn-danger-sm">Löschen</button>
+                    <button type="submit" class="btn-danger-sm">{t('btn_delete', lang)}</button>
                 </form>
             </td>
         </tr>"""
@@ -1589,7 +1934,7 @@ def index(tab: str = "catalog", q: str = "", channel: str = ""):
                 grouped.setdefault(key, []).append(r)
 
             if not grouped:
-                search_html = "<p class='muted'>Keine Treffer gefunden.</p>"
+                search_html = f"<p class='muted'>{t('no_results', lang)}</p>"
             else:
                 cards = ""
                 for (topic, ch), eps in grouped.items():
@@ -1601,33 +1946,33 @@ def index(tab: str = "catalog", q: str = "", channel: str = ""):
                             <div>
                                 <strong>{html.escape(topic)}</strong>
                                 <span class="badge">{html.escape(ch)}</span>
-                                <span class="badge ok">{len(eps)} Einträge</span>
+                                <span class="badge ok">{len(eps)} {t('label_entries_count', lang)}</span>
                             </div>
                             <form method="post" action="/import/show" class="inline-form">
                                 <input type="hidden" name="show_title" value="{html.escape(topic)}">
                                 <input type="hidden" name="channel" value="{html.escape(ch)}">
                                 <select name="category">
-                                    <option value="Serien">Ordner: Serien</option>
-                                    <option value="Filme">Ordner: Filme</option>
-                                    <option value="Kochen-Ernaehrung">Ordner: Kochen & Ernährung</option>
-                                    <option value="Verbraucher">Ordner: Verbraucher</option>
-                                    <option value="Dokus">Ordner: Dokus</option>
-                                    <option value="Wissen">Ordner: Wissen</option>
-                                    <option value="Reise-Heimat">Ordner: Reise & Heimat</option>
-                                    <option value="Gesundheit">Ordner: Gesundheit</option>
-                                    <option value="Satire-Talk">Ordner: Satire-Talk</option>
-                                    <option value="Reportagen">Ordner: Reportagen</option>
-                                    <option value="Kultur">Ordner: Kultur</option>
-                                    <option value="Kinder">Ordner: Kinder</option>
-                                    <option value="Sport">Ordner: Sport</option>
+                                    <option value="Serien">{t('folder_prefix', lang)} {t('cat_krimi', lang)} (Serien)</option>
+                                    <option value="Filme">{t('folder_prefix', lang)} {t('cat_filme', lang)} (Filme)</option>
+                                    <option value="Kochen-Ernaehrung">{t('folder_prefix', lang)} {t('cat_kochen', lang)}</option>
+                                    <option value="Verbraucher">{t('folder_prefix', lang)} {t('cat_verbraucher', lang)}</option>
+                                    <option value="Dokus">{t('folder_prefix', lang)} {t('cat_doku', lang)}</option>
+                                    <option value="Wissen">{t('folder_prefix', lang)} {t('cat_wissen', lang)}</option>
+                                    <option value="Reise-Heimat">{t('folder_prefix', lang)} {t('cat_reise', lang)}</option>
+                                    <option value="Gesundheit">{t('folder_prefix', lang)} {t('cat_gesundheit', lang)}</option>
+                                    <option value="Satire-Talk">{t('folder_prefix', lang)} {t('cat_satire', lang)}</option>
+                                    <option value="Reportagen">{t('folder_prefix', lang)} {t('cat_reportage', lang)}</option>
+                                    <option value="Kultur">{t('folder_prefix', lang)} {t('cat_kultur', lang)}</option>
+                                    <option value="Kinder">{t('folder_prefix', lang)} {t('cat_kinder', lang)}</option>
+                                    <option value="Sport">{t('folder_prefix', lang)} {t('cat_sport', lang)}</option>
                                 </select>
                                 <select name="mode">
-                                    <option value="strm" {'selected' if cfg['default_mode']=='strm' else ''}>STRM (0 MB)</option>
-                                    <option value="mp4" {'selected' if cfg['default_mode']=='mp4' else ''}>MP4 Download</option>
+                                    <option value="strm" {'selected' if cfg['default_mode']=='strm' else ''}>{t('opt_strm', lang)}</option>
+                                    <option value="mp4" {'selected' if cfg['default_mode']=='mp4' else ''}>{t('opt_mp4', lang)}</option>
                                 </select>
-                                <label class="chk"><input type="checkbox" name="is_movie"> Film</label>
-                                <label class="chk"><input type="checkbox" name="subscribe"> Abo</label>
-                                <button type="submit" class="btn">Importieren</button>
+                                <label class="chk"><input type="checkbox" name="is_movie"> {t('label_movie', lang)}</label>
+                                <label class="chk"><input type="checkbox" name="subscribe"> {t('label_sub', lang)}</label>
+                                <button type="submit" class="btn">{t('btn_import', lang)}</button>
                             </form>
                         </div>
                         <p class="muted" style="margin-top:6px;">{desc}...</p>
@@ -1635,7 +1980,7 @@ def index(tab: str = "catalog", q: str = "", channel: str = ""):
                     """
                 search_html = cards
         except Exception as e:
-            search_html = f"<p class='err'>Fehler bei der Suche: {html.escape(str(e))}</p>"
+            search_html = f"<p class='err'>{t('search_error', lang)} {html.escape(str(e))}</p>"
 
     # --- TAB: LIBRARY ---
     shows_cards_html = ""
@@ -1646,7 +1991,7 @@ def index(tab: str = "catalog", q: str = "", channel: str = ""):
         eps = sorted(s["episodes"], key=lambda x: x.get("title", ""))
         added_date = datetime.fromtimestamp(s["latest_added"]).strftime("%d.%m.%Y, %H:%M") if s["latest_added"] else "-"
 
-        badges = []
+        badges = [f'<span class="cat-pill">{html.escape(s.get("provider", "Mediathek"))}</span>']
         if s["has_strm"]:
             badges.append('<span class="badge">STRM</span>')
         if s["has_mp4"]:
@@ -1656,7 +2001,7 @@ def index(tab: str = "catalog", q: str = "", channel: str = ""):
         download_all_btn = f'''
             <form method="post" action="/show/download-all" style="display:inline; margin-right:4px;">
                 <input type="hidden" name="show_name" value="{html.escape(s_title)}">
-                <button type="submit" class="btn-sm" style="background:#2563eb;" title="Alle Folgen dieser Sendung herunterladen">⬇️ Staffel als MP4 laden</button>
+                <button type="submit" class="btn-sm" style="background:#2563eb;" title="{t('btn_download_season', lang)}">{t('btn_download_season', lang)}</button>
             </form>
         ''' if s["has_strm"] else ""
 
@@ -1664,10 +2009,10 @@ def index(tab: str = "catalog", q: str = "", channel: str = ""):
         for ep in eps:
             ep_mode = '<span class="badge ok">MP4</span>' if ep.get("mode") == "mp4" else '<span class="badge">STRM</span>'
             up_btn = f'''<form method="post" action="/upgrade/{ep['id']}" style="display:inline;">
-                        <button type="submit" class="btn-sm">Als MP4 laden</button>
+                        <button type="submit" class="btn-sm">{t('btn_download_single', lang)}</button>
                     </form>''' if ep.get("mode") == "strm" else ""
-            del_btn = f'''<form method="post" action="/delete/{ep['id']}" style="display:inline;" onsubmit="return confirm('Eintrag löschen?');">
-                    <button type="submit" class="btn-danger-sm">Löschen</button>
+            del_btn = f'''<form method="post" action="/delete/{ep['id']}" style="display:inline;" onsubmit="return confirm('{t('confirm_delete_entry', lang)}');">
+                    <button type="submit" class="btn-danger-sm">{t('btn_delete', lang)}</button>
                 </form>'''
             ep_rows += f'''
                 <tr>
@@ -1691,21 +2036,21 @@ def index(tab: str = "catalog", q: str = "", channel: str = ""):
                 </div>
                 <div>
                     {download_all_btn}
-                    <form method="post" action="/delete/show" style="display:inline;" onsubmit="return confirm('Sendung löschen?');">
+                    <form method="post" action="/delete/show" style="display:inline;" onsubmit="return confirm('{t('confirm_delete_show', lang)}');">
                         <input type="hidden" name="show_name" value="{html.escape(s_title)}">
-                        <button type="submit" class="btn-danger-sm">Löschen</button>
+                        <button type="submit" class="btn-danger-sm">{t('btn_delete', lang)}</button>
                     </form>
                 </div>
             </div>
             <details style="margin-top:8px;">
-                <summary class="muted" style="cursor:pointer; font-size:0.85rem;">Einträge anzeigen ({len(eps)}) ▾</summary>
+                <summary class="muted" style="cursor:pointer; font-size:0.85rem;">{t('show_entries_toggle', lang)} ({len(eps)}) ▾</summary>
                 <table style="margin-top:8px; width:100%;">
                     <thead>
                         <tr>
-                            <th>Titel</th>
-                            <th>Modus</th>
-                            <th>Datum</th>
-                            <th style="text-align:right;">Aktion</th>
+                            <th>{t('th_title', lang)}</th>
+                            <th>{t('th_mode', lang)}</th>
+                            <th>{t('th_date', lang)}</th>
+                            <th style="text-align:right;">{t('th_action', lang)}</th>
                         </tr>
                     </thead>
                     <tbody>{ep_rows}</tbody>
@@ -1721,11 +2066,11 @@ def index(tab: str = "catalog", q: str = "", channel: str = ""):
             <td>{html.escape(s.get('mode','strm').upper())}</td>
             <td style="text-align:right;">
                 <form method="post" action="/sub/delete/{s['id']}" style="display:inline;">
-                    <button type="submit" class="btn-danger-sm">Abo beenden</button>
+                    <button type="submit" class="btn-danger-sm">{t('btn_sub_cancel', lang)}</button>
                 </form>
                 <form method="post" action="/show/download-all" style="display:inline; margin-left:6px;">
                     <input type="hidden" name="show_name" value="{html.escape(s['show'])}">
-                    <button type="submit" class="btn-sm" style="background:#2563eb;">⬇️ Ganze Staffel als MP4 laden</button>
+                    <button type="submit" class="btn-sm" style="background:#2563eb;">{t('btn_download_season', lang)}</button>
                 </form>
             </td>
         </tr>'''
@@ -1733,16 +2078,20 @@ def index(tab: str = "catalog", q: str = "", channel: str = ""):
     )
 
     return f"""<!doctype html>
-<html lang="de">
+<html lang="{lang}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mediathek</title>
 <style>
   body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background: #0f1115; color: #d1d5db; margin: 0; padding: 18px; line-height: 1.4; }}
-  .nav {{ display: flex; gap: 8px; margin-bottom: 18px; border-bottom: 1px solid #232730; padding-bottom: 10px; flex-wrap: wrap; }}
+  .nav-bar {{ display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #232730; padding-bottom: 10px; margin-bottom: 18px; flex-wrap: wrap; gap: 8px; }}
+  .nav {{ display: flex; gap: 8px; flex-wrap: wrap; }}
   .nav a {{ color: #9ca3af; text-decoration: none; padding: 6px 12px; border-radius: 5px; font-weight: 500; font-size: 0.92rem; }}
   .nav a.active {{ background: #2563eb; color: #fff; }}
+  .lang-switch {{ display: flex; gap: 4px; font-size: 0.85rem; align-items: center; }}
+  .lang-switch a {{ color: #9ca3af; text-decoration: none; padding: 3px 7px; border-radius: 4px; border: 1px solid #2e3440; }}
+  .lang-switch a.current {{ background: #374151; color: #fff; font-weight: bold; border-color: #4b5563; }}
   input, select {{ background: #161920; border: 1px solid #2e3440; color: #fff; padding: 6px 10px; border-radius: 5px; font-size: 0.9rem; }}
   .btn {{ background: #2563eb; color: #fff; border: none; padding: 6px 12px; border-radius: 5px; cursor: pointer; font-weight: 500; font-size: 0.9rem; }}
   .btn-sm {{ background: #374151; color: #fff; border: none; padding: 4px 8px; border-radius: 4px; cursor: pointer; font-size: 0.8rem; }}
@@ -1772,19 +2121,29 @@ def index(tab: str = "catalog", q: str = "", channel: str = ""):
 </style>
 </head>
 <body>
-  <div class="nav">
-    <a href="/?tab=catalog" class="{'active' if tab=='catalog' else ''}">Katalog (TV)</a>
-    <a href="/?tab=search" class="{'active' if tab=='search' else ''}">Suche</a>
-    <a href="/?tab=url" class="{'active' if tab=='url' else ''}">Eigene URL</a>
-    <a href="/?tab=library" class="{'active' if tab=='library' else ''}">Bibliothek ({len(sorted_shows)})</a>
-    <a href="/?tab=settings" class="{'active' if tab=='settings' else ''}">Einstellungen</a>
+  <div class="nav-bar">
+    <div class="nav">
+      <a href="/?tab=catalog" class="{'active' if tab=='catalog' else ''}">{t('nav_mediathek', lang)}</a>
+      <a href="/?tab=pluto" class="{'active' if tab=='pluto' else ''}">{t('nav_pluto', lang)}</a>
+      <a href="/?tab=archive" class="{'active' if tab=='archive' else ''}">{t('nav_archive', lang)}</a>
+      <a href="/?tab=freemovies" class="{'active' if tab=='freemovies' else ''}">{t('nav_freemovies', lang)}</a>
+      <a href="/?tab=redbull" class="{'active' if tab=='redbull' else ''}">{t('nav_redbull', lang)}</a>
+      <a href="/?tab=url" class="{'active' if tab=='url' else ''}">{t('nav_youtube', lang)}</a>
+      <a href="/?tab=search" class="{'active' if tab=='search' else ''}">{t('nav_search', lang)}</a>
+      <a href="/?tab=library" class="{'active' if tab=='library' else ''}">{t('nav_library', lang)} ({len(sorted_shows)})</a>
+      <a href="/?tab=settings" class="{'active' if tab=='settings' else ''}">{t('nav_settings', lang)}</a>
+    </div>
+    <div class="lang-switch">
+      <a href="/set-language/en?tab={tab}" class="{'current' if lang=='en' else ''}">EN</a>
+      <a href="/set-language/de?tab={tab}" class="{'current' if lang=='de' else ''}">DE</a>
+    </div>
   </div>
 
   <div id="progressBox" class="progress-wrap">
     <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
-      <div id="progressText">Verarbeitung...</div>
-      <form id="cancelForm" method="post" action="/api/cancel" style="margin:0;">
-        <button type="submit" class="btn-danger-sm" style="padding:4px 10px; font-weight:600;">Abbrechen</button>
+      <div id="progressText">{t('progress_working', lang)}</div>
+      <form id="cancelForm" method="post" action="/api/cancel?tab={tab}" style="margin:0;">
+        <button type="submit" class="btn-danger-sm" style="padding:4px 10px; font-weight:600;">{t('btn_cancel', lang)}</button>
       </form>
     </div>
     <div class="bar-bg"><div id="progressFill" class="bar-fill"></div></div>
@@ -1793,9 +2152,9 @@ def index(tab: str = "catalog", q: str = "", channel: str = ""):
   {f'''
   <div class="card" style="margin-bottom:14px;">
     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
-      <strong>TV-Katalog</strong>
+      <strong>{t('catalog_heading', lang)}</strong>
       <form method="post" action="/catalog/sync">
-        <button type="submit" class="btn-sync">Katalog jetzt abgleichen</button>
+        <button type="submit" class="btn-sync">{t('btn_sync_now', lang)}</button>
       </form>
     </div>
   </div>
@@ -1805,23 +2164,23 @@ def index(tab: str = "catalog", q: str = "", channel: str = ""):
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
         <div style="display:flex; gap:14px; align-items:center; flex-wrap:wrap;">
           <label class="chk">
-            <input type="checkbox" name="catalog_enabled" {'checked' if cfg.get('catalog_enabled', True) else ''}> Aktiv
+            <input type="checkbox" name="catalog_enabled" {'checked' if cfg.get('catalog_enabled', True) else ''}> {t('chk_active', lang)}
           </label>
           <label class="chk">
-            <input type="checkbox" name="catalog_auto_sync" {'checked' if cfg.get('catalog_auto_sync', True) else ''}> Regelmäßig im Hintergrund abgleichen
+            <input type="checkbox" name="catalog_auto_sync" {'checked' if cfg.get('catalog_auto_sync', True) else ''}> {t('chk_auto_sync', lang)}
           </label>
         </div>
         <div class="inline-form">
-          <label style="font-size:0.85rem;">Import-Typ:
+          <label style="font-size:0.85rem;">{t('label_import_type', lang)}
             <select name="catalog_mode">
-              <option value="strm" {'selected' if current_cat_mode=='strm' else ''}>STRM (0 MB Stream)</option>
-              <option value="mp4" {'selected' if current_cat_mode=='mp4' else ''}>MP4 Download (Offline)</option>
+              <option value="strm" {'selected' if current_cat_mode=='strm' else ''}>{t('opt_strm', lang)}</option>
+              <option value="mp4" {'selected' if current_cat_mode=='mp4' else ''}>{t('opt_mp4', lang)}</option>
             </select>
           </label>
-          <label style="font-size:0.85rem;">Max. Folgen:
+          <label style="font-size:0.85rem;">{t('label_max_episodes', lang)}
             <input type="number" name="catalog_max_episodes" value="{max_eps}" min="1" max="50" style="width:55px;">
           </label>
-          <button type="submit" class="btn">Speichern</button>
+          <button type="submit" class="btn">{t('btn_save', lang)}</button>
         </div>
       </div>
     </div>
@@ -1830,47 +2189,185 @@ def index(tab: str = "catalog", q: str = "", channel: str = ""):
       {catalog_cards_html}
     </div>
     <div style="text-align:right; margin-bottom:20px;">
-      <button type="submit" class="btn">Auswahl speichern</button>
+      <button type="submit" class="btn">{t('btn_save_selection', lang)}</button>
     </div>
   </form>
 
-  <h4 style="margin:18px 0 8px 0;">Eigene Sendungen zum Katalog hinzufügen</h4>
+  <h4 style="margin:18px 0 8px 0;">{t('custom_shows_heading', lang)}</h4>
   <div class="card">
     <form method="post" action="/catalog/add-custom" class="inline-form" style="margin-bottom:10px;">
-      <input type="text" name="show_title" placeholder="Titel (z. B. Die Rosenheim-Cops)..." style="min-width:240px;" required>
+      <input type="text" name="show_title" placeholder="{t('placeholder_show_title', lang)}" style="min-width:240px;" required>
       <select name="category">
-        <option value="Serien">Ordner: Serien</option>
-        <option value="Filme">Ordner: Filme</option>
-        <option value="Kochen-Ernaehrung">Ordner: Kochen & Ernährung</option>
-        <option value="Verbraucher">Ordner: Verbraucher</option>
-        <option value="Dokus">Ordner: Dokus</option>
-        <option value="Wissen">Ordner: Wissen</option>
-        <option value="Reise-Heimat">Ordner: Reise & Heimat</option>
-        <option value="Gesundheit">Ordner: Gesundheit</option>
-        <option value="Satire-Talk">Ordner: Satire-Talk</option>
-        <option value="Reportagen">Ordner: Reportagen</option>
-        <option value="Kultur">Ordner: Kultur</option>
-        <option value="Kinder">Ordner: Kinder</option>
-        <option value="Sport">Ordner: Sport</option>
+        <option value="Serien">{t('folder_prefix', lang)} {t('cat_krimi', lang)} (Serien)</option>
+        <option value="Filme">{t('folder_prefix', lang)} {t('cat_filme', lang)} (Filme)</option>
+        <option value="Kochen-Ernaehrung">{t('folder_prefix', lang)} {t('cat_kochen', lang)}</option>
+        <option value="Verbraucher">{t('folder_prefix', lang)} {t('cat_verbraucher', lang)}</option>
+        <option value="Dokus">{t('folder_prefix', lang)} {t('cat_doku', lang)}</option>
+        <option value="Wissen">{t('folder_prefix', lang)} {t('cat_wissen', lang)}</option>
+        <option value="Reise-Heimat">{t('folder_prefix', lang)} {t('cat_reise', lang)}</option>
+        <option value="Gesundheit">{t('folder_prefix', lang)} {t('cat_gesundheit', lang)}</option>
+        <option value="Satire-Talk">{t('folder_prefix', lang)} {t('cat_satire', lang)}</option>
+        <option value="Reportagen">{t('folder_prefix', lang)} {t('cat_reportage', lang)}</option>
+        <option value="Kultur">{t('folder_prefix', lang)} {t('cat_kultur', lang)}</option>
+        <option value="Kinder">{t('folder_prefix', lang)} {t('cat_kinder', lang)}</option>
+        <option value="Sport">{t('folder_prefix', lang)} {t('cat_sport', lang)}</option>
       </select>
-      <label class="chk"><input type="checkbox" name="is_movie"> Einzelner Film</label>
-      <button type="submit" class="btn">Hinzufügen</button>
+      <label class="chk"><input type="checkbox" name="is_movie"> {t('chk_is_movie', lang)}</label>
+      <button type="submit" class="btn">{t('btn_add', lang)}</button>
     </form>
     {f"""
     <table>
-      <thead><tr><th>Titel</th><th>Zielordner</th><th style="text-align:right;">Aktion</th></tr></thead>
+      <thead><tr><th>{t('th_title', lang)}</th><th>{t('th_folder', lang)}</th><th style="text-align:right;">{t('th_action', lang)}</th></tr></thead>
       <tbody>{custom_shows_rows}</tbody>
     </table>
-    """ if custom_shows else "<span class='muted'>Keine eigenen Sendungen hinterlegt.</span>"}
+    """ if custom_shows else f"<span class='muted'>{t('no_custom_shows', lang)}</span>"}
   </div>
   ''' if tab == 'catalog' else ''}
+  {f'''
+  <div class="card" style="margin-bottom:14px;">
+    <div>
+      <strong>Pluto TV (FAST & VOD)</strong>
+      <div class="muted">Free FAST channels and on-demand streaming (stored in /media/Pluto/).</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h4 style="margin:0 0 10px 0;">Import Pluto TV (FAST & VOD)</h4>
+    <form method="post" action="/import/url" class="form-grid">
+      <input type="hidden" name="provider" value="Pluto">
+      <label>URL
+        <input type="url" name="url" placeholder="https://..." required>
+      </label>
+      <label>Title (optional)
+        <input type="text" name="show_name" placeholder="Leave empty for auto-detection">
+      </label>
+      <label>Category
+        <select name="category">
+          <option value="Comedy">Comedy</option><option value="SciFi">SciFi</option><option value="Dokus">Dokus</option><option value="Series">Series</option><option value="Movies">Movies</option>
+        </select>
+      </label>
+      <label>Mode
+        <select name="mode">
+          <option value="strm">STRM (0 MB Stream)</option>
+          <option value="mp4">MP4 Download</option>
+        </select>
+      </label>
+      <button type="submit" class="btn">Import</button>
+    </form>
+  </div>
+  ''' if tab == 'pluto' else ''}
+
+  {f'''
+  <div class="card" style="margin-bottom:14px;">
+    <div>
+      <strong>Internet Archive (archive.org)</strong>
+      <div class="muted">Public domain feature films, vintage cinema & documentaries (stored in /media/Archive/).</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h4 style="margin:0 0 10px 0;">Search & Import from Archive.org</h4>
+    <form method="post" action="/import/archive" class="form-grid">
+      <label>Search Title or Keyword
+        <input type="text" name="query_text" placeholder="e.g. Charlie Chaplin, Metropolis, Buster Keaton..." required>
+      </label>
+      <label>Category
+        <select name="category">
+          <option value="Classics">Classic Movies</option>
+          <option value="SilentEra">Silent Era</option>
+          <option value="SciFi">Vintage Sci-Fi</option>
+          <option value="Documentaries">Historical Documentaries</option>
+        </select>
+      </label>
+      <label>Import Mode
+        <select name="mode">
+          <option value="strm">STRM (0 MB Stream)</option>
+          <option value="mp4">MP4 Download</option>
+        </select>
+      </label>
+      <label>Max. Items
+        <input type="number" name="max_items" value="10" min="1" max="50" style="width:60px;">
+      </label>
+      <button type="submit" class="btn">Search & Import to Archive</button>
+    </form>
+  </div>
+  ''' if tab == 'archive' else ''}
+
+  {f'''
+  <div class="card" style="margin-bottom:14px;">
+    <div>
+      <strong>Free Legal Movies</strong>
+      <div class="muted">Licensed full-length feature films (stored in /media/FreeMovies/).</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h4 style="margin:0 0 10px 0;">Import Free Legal Movies</h4>
+    <form method="post" action="/import/url" class="form-grid">
+      <input type="hidden" name="provider" value="FreeMovies">
+      <label>URL
+        <input type="url" name="url" placeholder="https://..." required>
+      </label>
+      <label>Title (optional)
+        <input type="text" name="show_name" placeholder="Leave empty for auto-detection">
+      </label>
+      <label>Category
+        <select name="category">
+          <option value="Action">Action</option><option value="SciFi">SciFi</option><option value="Arthouse">Arthouse</option><option value="Comedy">Comedy</option><option value="Documentaries">Documentaries</option>
+        </select>
+      </label>
+      <label>Mode
+        <select name="mode">
+          <option value="strm">STRM (0 MB Stream)</option>
+          <option value="mp4">MP4 Download</option>
+        </select>
+      </label>
+      <button type="submit" class="btn">Import</button>
+    </form>
+  </div>
+  ''' if tab == 'freemovies' else ''}
+
+  {f'''
+  <div class="card" style="margin-bottom:14px;">
+    <div>
+      <strong>Red Bull TV</strong>
+      <div class="muted">Extreme sports, outdoor adventures, nature and culture documentaries (stored in /media/RedBullTV/).</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h4 style="margin:0 0 10px 0;">Import Red Bull TV</h4>
+    <form method="post" action="/import/url" class="form-grid">
+      <input type="hidden" name="provider" value="RedBullTV">
+      <label>URL
+        <input type="url" name="url" placeholder="https://..." required>
+      </label>
+      <label>Title (optional)
+        <input type="text" name="show_name" placeholder="Leave empty for auto-detection">
+      </label>
+      <label>Category
+        <select name="category">
+          <option value="Bike">Bike</option><option value="Motorsport">Motorsport</option><option value="SnowSurf">SnowSurf</option><option value="Documentaries">Documentaries</option><option value="Adventure">Adventure</option>
+        </select>
+      </label>
+      <label>Mode
+        <select name="mode">
+          <option value="strm">STRM (0 MB Stream)</option>
+          <option value="mp4">MP4 Download</option>
+        </select>
+      </label>
+      <button type="submit" class="btn">Import</button>
+    </form>
+  </div>
+  ''' if tab == 'redbull' else ''}
+
 
   {f'''
   <form method="get" action="/" class="inline-form" style="margin-bottom:14px;">
     <input type="hidden" name="tab" value="search">
-    <input type="text" name="q" value="{html.escape(q)}" placeholder="Titel, Doku oder Sendung..." style="min-width:280px;" required>
-    <input type="text" name="channel" value="{html.escape(channel)}" placeholder="Sender optional">
-    <button type="submit" class="btn">Suchen</button>
+    <input type="text" name="q" value="{html.escape(q)}" placeholder="{t('search_placeholder', lang)}" style="min-width:280px;" required>
+    <input type="text" name="channel" value="{html.escape(channel)}" placeholder="{t('channel_placeholder', lang)}">
+    <button type="submit" class="btn">{t('btn_search', lang)}</button>
   </form>
   {search_html}
   ''' if tab == 'search' else ''}
@@ -1878,37 +2375,37 @@ def index(tab: str = "catalog", q: str = "", channel: str = ""):
   {f'''
   <div class="card">
     <form method="post" action="/import/url" class="form-grid">
-      <label>URL (Einzelvideo oder Playlist)
+      <label>{t('label_url', lang)}
         <input type="url" name="url" placeholder="https://..." required>
       </label>
-      <label>Zielordner
+      <label>{t('th_folder', lang)}
         <select name="category">
-          <option value="Serien">Serien</option>
-          <option value="Filme">Filme</option>
-          <option value="Kochen-Ernaehrung">Kochen & Ernährung</option>
-          <option value="Verbraucher">Verbraucher</option>
-          <option value="Dokus">Dokus</option>
-          <option value="Wissen">Wissen</option>
-          <option value="Reise-Heimat">Reise & Heimat</option>
-          <option value="Gesundheit">Gesundheit</option>
-          <option value="Satire-Talk">Satire-Talk</option>
-          <option value="Reportagen">Reportagen</option>
-          <option value="Kultur">Kultur</option>
-          <option value="Kinder">Kinder</option>
-          <option value="Sport">Sport</option>
-          <option value="Eigene">Eigene</option>
+          <option value="Serien">{t('cat_krimi', lang)} (Serien)</option>
+          <option value="Filme">{t('cat_filme', lang)} (Filme)</option>
+          <option value="Kochen-Ernaehrung">{t('cat_kochen', lang)}</option>
+          <option value="Verbraucher">{t('cat_verbraucher', lang)}</option>
+          <option value="Dokus">{t('cat_doku', lang)}</option>
+          <option value="Wissen">{t('cat_wissen', lang)}</option>
+          <option value="Reise-Heimat">{t('cat_reise', lang)}</option>
+          <option value="Gesundheit">{t('cat_gesundheit', lang)}</option>
+          <option value="Satire-Talk">{t('cat_satire', lang)}</option>
+          <option value="Reportagen">{t('cat_reportage', lang)}</option>
+          <option value="Kultur">{t('cat_kultur', lang)}</option>
+          <option value="Kinder">{t('cat_kinder', lang)}</option>
+          <option value="Sport">{t('cat_sport', lang)}</option>
+          <option value="Eigene">{t('cat_eigene', lang)}</option>
         </select>
       </label>
-      <label>Titel (optional)
-        <input type="text" name="show_name" placeholder="Leer = Automatisch">
+      <label>{t('label_custom_title', lang)}
+        <input type="text" name="show_name" placeholder="{t('placeholder_auto', lang)}">
       </label>
-      <label>Modus
+      <label>{t('th_mode', lang)}
         <select name="mode">
-          <option value="strm">STRM (0 MB Stream)</option>
-          <option value="mp4">MP4 Download</option>
+          <option value="strm">{t('opt_strm', lang)}</option>
+          <option value="mp4">{t('opt_mp4', lang)}</option>
         </select>
       </label>
-      <button type="submit" class="btn">Importieren</button>
+      <button type="submit" class="btn">{t('btn_import', lang)}</button>
     </form>
   </div>
   ''' if tab == 'url' else ''}
@@ -1916,61 +2413,67 @@ def index(tab: str = "catalog", q: str = "", channel: str = ""):
   {f'''
   <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px; background:#14171e; border:1px solid #222630; border-radius:6px; padding:10px 14px;">
     <div style="display:flex; gap:14px; flex-wrap:wrap; align-items:center; font-size:0.88rem;">
-      <span><strong>{len(sorted_shows)}</strong> Sendungen / Filme</span>
-      <span><strong>{len(entries)}</strong> Einträge ({count_strm} STRM / {count_mp4} MP4)</span>
-      <span><strong>{len(subs)}</strong> Abos</span>
+      <span><strong>{len(sorted_shows)}</strong> {t('summary_shows_movies', lang)}</span>
+      <span><strong>{len(entries)}</strong> {t('summary_entries', lang)} ({count_strm} STRM / {count_mp4} MP4)</span>
+      <span><strong>{len(subs)}</strong> {t('summary_subs', lang)}</span>
     </div>
     <form method="post" action="/api/refresh-jellyfin" class="inline-form">
-      <button type="submit" class="btn-sm">Jellyfin Sync</button>
+      <button type="submit" class="btn-sm">{t('btn_jf_sync', lang)}</button>
     </form>
   </div>
 
   {f"""
-  <h4 style="margin:16px 0 8px 0;">Abos ({len(subs)})</h4>
+  <h4 style="margin:16px 0 8px 0;">{t('heading_subs', lang)} ({len(subs)})</h4>
   <table style="margin-bottom:18px;">
-    <thead><tr><th>Titel</th><th>Ordner</th><th>Typ</th><th style="text-align:right;">Aktion</th></tr></thead>
+    <thead><tr><th>{t('th_title', lang)}</th><th>{t('th_folder', lang)}</th><th>{t('th_type', lang)}</th><th style="text-align:right;">{t('th_action', lang)}</th></tr></thead>
     <tbody>{sub_rows}</tbody>
   </table>
   """ if subs else ""}
 
-  <h4 style="margin:16px 0 8px 0;">Bestand</h4>
-  {shows_cards_html or '<div class="card"><span class="muted">Noch keine Einträge vorhanden.</span></div>'}
+  <h4 style="margin:16px 0 8px 0;">{t('heading_library', lang)}</h4>
+  {shows_cards_html or f'<div class="card"><span class="muted">{t("no_entries_yet", lang)}</span></div>'}
   ''' if tab == 'library' else ''}
 
   {f'''
   <form method="post" action="/settings" class="form-grid">
-    <label>Medienpfad (Container)
+    <label>{t('setting_language', lang)}
+      <select name="language">
+        <option value="en" {'selected' if lang=='en' else ''}>English (Default)</option>
+        <option value="de" {'selected' if lang=='de' else ''}>Deutsch (German)</option>
+      </select>
+    </label>
+    <label>{t('setting_media_root', lang)}
       <input type="text" name="media_root" value="{html.escape(cfg['media_root'])}">
     </label>
-    <label>Basis-URL (Container)
+    <label>{t('setting_base_url', lang)}
       <input type="text" name="base_url" value="{html.escape(cfg['base_url'])}">
     </label>
-    <label>Jellyfin URL
+    <label>{t('setting_jf_url', lang)}
       <input type="text" name="jellyfin_url" value="{html.escape(cfg['jellyfin_url'])}">
     </label>
-    <label>Jellyfin API-Key
+    <label>{t('setting_jf_api', lang)}
       <input type="text" name="jellyfin_api_key" value="{html.escape(cfg['jellyfin_api_key'])}">
     </label>
-    <label>Standard-Modus Suche/Import
+    <label>{t('setting_default_mode', lang)}
       <select name="default_mode">
-        <option value="strm" {'selected' if cfg['default_mode']=='strm' else ''}>STRM (0 MB)</option>
-        <option value="mp4" {'selected' if cfg['default_mode']=='mp4' else ''}>MP4 Download</option>
+        <option value="strm" {'selected' if cfg['default_mode']=='strm' else ''}>{t('opt_strm', lang)}</option>
+        <option value="mp4" {'selected' if cfg['default_mode']=='mp4' else ''}>{t('opt_mp4', lang)}</option>
       </select>
     </label>
-    <label>Standard-Modus Auto-Katalog
+    <label>{t('setting_catalog_mode', lang)}
       <select name="catalog_mode">
-        <option value="strm" {'selected' if cfg.get('catalog_mode','strm')=='strm' else ''}>STRM (0 MB Stream)</option>
-        <option value="mp4" {'selected' if cfg.get('catalog_mode','strm')=='mp4' else ''}>MP4 Download</option>
+        <option value="strm" {'selected' if cfg.get('catalog_mode','strm')=='strm' else ''}>{t('opt_strm', lang)}</option>
+        <option value="mp4" {'selected' if cfg.get('catalog_mode','strm')=='mp4' else ''}>{t('opt_mp4', lang)}</option>
       </select>
     </label>
-    <label>Sync-Intervall (Stunden)
+    <label>{t('setting_interval', lang)}
       <input type="number" name="sync_interval_hours" value="{cfg['sync_interval_hours']}" min="1">
     </label>
-    <label class="chk"><input type="checkbox" name="use_proxy_in_strm" {'checked' if cfg.get('use_proxy_in_strm') else ''}> Proxy-Redirect in .strm</label>
-    <label class="chk"><input type="checkbox" name="auto_cleanup_expired" {'checked' if cfg.get('auto_cleanup_expired') else ''}> Abgelaufene .strm automatisch löschen</label>
+    <label class="chk"><input type="checkbox" name="use_proxy_in_strm" {'checked' if cfg.get('use_proxy_in_strm') else ''}> {t('setting_proxy', lang)}</label>
+    <label class="chk"><input type="checkbox" name="auto_cleanup_expired" {'checked' if cfg.get('auto_cleanup_expired') else ''}> {t('setting_cleanup', lang)}</label>
     <div class="inline-form" style="margin-top:8px;">
-      <button type="submit" class="btn">Speichern</button>
-      <button type="button" class="btn-sm" onclick="testJF()">Jellyfin testen</button>
+      <button type="submit" class="btn">{t('btn_save', lang)}</button>
+      <button type="button" class="btn-sm" onclick="testJF()">{t('btn_test_jf', lang)}</button>
       <span id="jfResult" class="muted"></span>
     </div>
   </form>
@@ -2003,7 +2506,7 @@ pollProgress();
 
 async function testJF() {{
   const el = document.getElementById('jfResult');
-  el.innerText = 'Teste...';
+  el.innerText = 'Testing...';
   const r = await fetch('/api/test-jellyfin');
   const d = await r.json();
   el.innerText = d.msg;
