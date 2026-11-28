@@ -1,4 +1,4 @@
-name: Build Jellyfin Plugin
+name: Build & Release Jellyfin Plugin
 
 on:
   push:
@@ -27,19 +27,47 @@ jobs:
         run: |
           dotnet publish jellyfin-plugin/MediathekStrm.csproj -c Release -o ./publish
 
-      - name: Package Plugin
+      - name: Package Plugin & Calculate MD5
         run: |
           cd ./publish
           zip -r ../MediathekStrm.zip MediathekStrm.dll
           cd ..
-          md5sum MediathekStrm.zip | awk '{print $1}' > checksum.txt
-          echo "MD5 Checksum: $(cat checksum.txt)"
+          CHECKSUM=$(md5sum MediathekStrm.zip | awk '{print $1}')
+          echo "CHECKSUM=$CHECKSUM" >> $GITHUB_ENV
+          echo "MD5 Checksum: $CHECKSUM"
 
-      - name: Upload Plugin Artifacts
-        uses: actions/upload-artifact@v4
+      - name: Generate manifest.json
+        run: |
+          cat <<EOF > manifest.json
+          [
+            {
+              "guid": "a4f8b2c1-7d3e-4b9a-8f12-3c9e5d1a6b01",
+              "name": "Mediathek-STRM",
+              "description": "Bindet den Mediathek-STRM Container (ARD/ZDF/Arte Suche, STRM & MP4) direkt in Jellyfin ein.",
+              "overview": "Mediathek-Suche & STRM-Generator für Jellyfin",
+              "owner": "chrizzz82",
+              "category": "General",
+              "versions": [
+                {
+                  "version": "1.0.0.0",
+                  "changelog": "Release via GitHub Action",
+                  "targetAbi": "10.10.0.0",
+                  "sourceUrl": "https://github.com/${{ github.repository }}/releases/download/v1.0.0/MediathekStrm.zip",
+                  "checksum": "${{ env.CHECKSUM }}",
+                  "timestamp": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+                }
+              ]
+            }
+          ]
+          EOF
+
+      - name: Create or Update GitHub Release
+        uses: softprops/action-gh-release@v2
         with:
-          name: Jellyfin-Plugin-MediathekStrm
-          path: |
+          tag_name: v1.0.0
+          name: "Jellyfin Plugin v1.0.0"
+          files: |
             MediathekStrm.zip
-            checksum.txt
-            ./publish/MediathekStrm.dll
+            manifest.json
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
