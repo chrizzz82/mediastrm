@@ -5,6 +5,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [1.5.0] - 2026-12-02 (Current: server-v28.py)
+
+### Added
+- **Preserved Search Context:**
+  - When importing a broadcast from the search view, the user remains on the search page (`?tab=search`) with the query string and selected channel preserved, allowing rapid multi-item importing without re-entering search parameters.
+- **Dedicated Regional & Broadcaster Dropdown:**
+  - Replaced the free-text channel input with a structured dropdown featuring German national networks (ARD, ZDF, 3sat, Arte, KiKa, etc.), regional Third Programmes (WDR, NDR, MDR, BR, SWR, HR, rbb, Radio Bremen, SR), and Alpine broadcasters (ORF, SRF).
+- **Direct Live Input for Jellyfin Auth Verification:**
+  - The "Jellyfin Verbindung testen" button now reads the API key and URL directly from form fields in real-time without requiring prior saving.
+  - Multi-tier authentication support: dispatches `X-Emby-Token`, `Authorization: MediaBrowser Token="..."`, and `?api_key=...` query parameters to prevent false `401 Unauthorized` responses across all Jellyfin versions (10.8 through 10.10+).
+
+### Changed
+- **Opt-in Clean Slate on Fresh Install:**
+  - Catalog presets and background synchronization are now completely disabled by default (`catalog_enabled: False`, `catalog_auto_sync: False`, `active_presets: []`).
+  - New installations start with zero subscriptions and an empty media folder; users explicitly select only the categories they wish to track.
+- **Natural Terminology:**
+  - Replaced technical jargon `"Medien-Wurzelverzeichnis"` with `"Medien-Quelle (Jellyfin Speicherpfad)"`.
+
+---
+
 ## [1.4.0] - 2026-12-01 (Current: server-v27.py)
 
 ### Added
