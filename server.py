@@ -351,11 +351,11 @@ DEFAULT_CONFIG = {
     "use_proxy_in_strm": False,
     "auto_cleanup_expired": True,
     "sync_interval_hours": 12,
-    "catalog_enabled": True,
-    "catalog_active_presets": ["filme", "krimi", "nachrichten", "regional", "serien_drama", "talk", "satire", "doku", "geschichte", "reportage", "magazine", "kochen", "kinder"],
+    "catalog_enabled": False,
+    "catalog_active_presets": [],
     "catalog_custom_shows": [],
     "catalog_max_episodes_per_show": 10,
-    "catalog_auto_sync": True
+    "catalog_auto_sync": False
 }
 
 
@@ -504,6 +504,47 @@ def save_state(state: dict):
         STATE_FILE.write_text(json.dumps(state, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
+
+def render_channel_select(current_channel: str = "") -> str:
+    cur = (current_channel or "").strip().lower()
+    options = [
+        ("", "Alle Sender"),
+        ("---", "── Überregional ──"),
+        ("ARD", "ARD (Das Erste)"),
+        ("ZDF", "ZDF"),
+        ("ARTE.DE", "Arte"),
+        ("3sat", "3sat"),
+        ("KiKA", "KiKa"),
+        ("phoenix", "Phoenix"),
+        ("tagesschau24", "tagesschau24"),
+        ("ZDFinfo", "ZDFinfo"),
+        ("ZDFneo", "ZDFneo"),
+        ("ONE", "ONE"),
+        ("---", "── Regional / Dritte ──"),
+        ("WDR", "WDR (Westdeutschland)"),
+        ("NDR", "NDR (Norddeutschland)"),
+        ("MDR", "MDR (Mitteldeutschland)"),
+        ("BR", "BR (Bayern)"),
+        ("SWR", "SWR (Südwest)"),
+        ("HR", "HR (Hessen)"),
+        ("rbb", "rbb (Berlin/Brandenburg)"),
+        ("Radio Bremen", "Radio Bremen"),
+        ("SR", "SR (Saarland)"),
+        ("---", "── Alpenraum ──"),
+        ("ORF", "ORF (Österreich)"),
+        ("SRF", "SRF (Schweiz)")
+    ]
+    html_parts = ['<select name="channel" style="min-width:170px;">']
+    for val, label in options:
+        if val == "---":
+            html_parts.append(f'<option disabled style="font-weight:bold; background:#1e293b; color:#94a3b8;">{label}</option>')
+        else:
+            sel = "selected" if val.lower() == cur else ""
+            html_parts.append(f'<option value="{val}" {sel}>{label}</option>')
+    html_parts.append('</select>')
+    return "".join(html_parts)
+
+
 def sanitize_filename(name: str, max_len: int = 100) -> str:
     cleaned = re.sub(r'[\\/*?:"<>|]', "", name)
     cleaned = re.sub(r"\s+", " ", cleaned).strip(". ")
@@ -516,8 +557,14 @@ def make_entry_id(seed: str) -> str:
 
 
 def jellyfin_request(method: str, path: str, cfg: dict, json_data: dict = None) -> requests.Response:
-    url = f"{cfg['jellyfin_url'].rstrip('/')}{path}"
-    headers = {"X-Emby-Token": cfg.get("jellyfin_api_key", "")}
+    base = cfg.get("jellyfin_url", "").rstrip("/")
+    api_key = cfg.get("jellyfin_api_key", "").strip()
+    sep = "&" if "?" in path else "?"
+    url = f"{base}{path}{sep}api_key={api_key}" if api_key else f"{base}{path}"
+    headers = {
+        "X-Emby-Token": api_key,
+        "Authorization": f'MediaBrowser Client="Mediathek-STRM", Device="Server", DeviceId="mediathek-strm", Version="1.4.0", Token="{api_key}"'
+    }
     return requests.request(method, url, headers=headers, json=json_data, timeout=8)
 
 
@@ -1286,13 +1333,13 @@ def run_subscription_sync():
 def run_catalog_sync():
     cancel_requested.clear()
     cfg = load_config()
-    if not cfg.get("catalog_enabled", True):
+    if not cfg.get("catalog_enabled", False):
         return
 
     cat_mode = cfg.get("catalog_mode", "strm")
     max_eps = max(1, int(cfg.get("catalog_max_episodes_per_show", 10)))
 
-    active_presets = cfg.get("catalog_active_presets", ["filme", "krimi", "doku", "satire", "kochen", "kinder"])
+    active_presets = cfg.get("catalog_active_presets", [])
     for p_key in active_presets:
         if cancel_requested.is_set():
             break
@@ -1412,8 +1459,12 @@ def cancel_current_operation(tab: str = "library"):
 
 
 @app.get("/api/test-jellyfin")
-def api_test_jellyfin():
+def api_test_jellyfin(url: Optional[str] = None, key: Optional[str] = None):
     cfg = load_config()
+    if url and url.strip():
+        cfg["jellyfin_url"] = url.strip()
+    if key is not None:
+        cfg["jellyfin_api_key"] = key.strip()
     try:
         r = jellyfin_request("GET", "/System/Info", cfg)
         r.raise_for_status()
@@ -1645,7 +1696,7 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
     count_mp4 = sum(1 for e in entries if e.get("mode") == "mp4")
 
     # --- TAB: CATALOG ---
-    active_presets = set(cfg.get("catalog_active_presets", ["filme", "krimi", "doku", "satire", "kochen", "kinder"]))
+    active_presets = set(cfg.get("catalog_active_presets", []))
     custom_shows = cfg.get("catalog_custom_shows", [])
     max_eps = cfg.get("catalog_max_episodes_per_show", 10)
     current_cat_mode = cfg.get("catalog_mode", "strm")
@@ -1707,6 +1758,9 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
                         </div>
                       </div>
                       <form method="post" action="/import" class="inline-form" style="margin-top:10px;">
+                        <input type="hidden" name="return_tab" value="search">
+                        <input type="hidden" name="search_q" value="{html.escape(q)}">
+                        <input type="hidden" name="search_channel" value="{html.escape(channel)}">
                         <input type="hidden" name="show_title" value="{html.escape(topic)}">
                         <input type="hidden" name="channel" value="{html.escape(chan)}">
                         <input type="hidden" name="raw_items" value="{html.escape(json.dumps(items))}">
@@ -1925,10 +1979,10 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
         <div style="display:flex; gap:14px; align-items:center; flex-wrap:wrap;">
           <label class="chk">
-            <input type="checkbox" name="catalog_enabled" {'checked' if cfg.get('catalog_enabled', True) else ''}> Aktiviert
+            <input type="checkbox" name="catalog_enabled" {'checked' if cfg.get('catalog_enabled', False) else ''}> Aktiviert
           </label>
           <label class="chk">
-            <input type="checkbox" name="catalog_auto_sync" {'checked' if cfg.get('catalog_auto_sync', True) else ''}> Periodischer Hintergrund-Sync
+            <input type="checkbox" name="catalog_auto_sync" {'checked' if cfg.get('catalog_auto_sync', False) else ''}> Periodischer Hintergrund-Sync
           </label>
         </div>
         <div class="inline-form">
@@ -1994,7 +2048,7 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
     <form method="get" action="/" class="inline-form">
       <input type="hidden" name="tab" value="search">
       <input type="text" name="q" value="{html.escape(q)}" placeholder="Titel, Thema oder Stichwort..." style="min-width:280px;" required>
-      <input type="text" name="channel" value="{html.escape(channel)}" placeholder="Sender (optional)" style="width:140px;">
+      {render_channel_select(channel)}
       <button type="submit" class="btn">Suchen</button>
     </form>
   </div>
@@ -2041,7 +2095,7 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
     <h3 style="margin-top:0;">System-Einstellungen & Jellyfin-Anbindung</h3>
     <form method="post" action="/settings" class="form-grid">
       <label>
-        Medien-Wurzelverzeichnis (Jellyfin Mount):
+        Medien-Quelle (Jellyfin Speicherpfad):
         <input type="text" name="media_root" value="{html.escape(cfg.get('media_root','/media'))}" required>
       </label>
       <label>
@@ -2107,8 +2161,10 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
     async function testJellyfin() {{
       const el = document.getElementById('jfResult');
       el.innerHTML = '<span class="muted">Teste Verbindung...</span>';
+      const jfUrl = document.querySelector('input[name="jellyfin_url"]')?.value || '';
+      const jfKey = document.querySelector('input[name="jellyfin_api_key"]')?.value || '';
       try {{
-        const res = await fetch('/api/test-jellyfin');
+        const res = await fetch('/api/test-jellyfin?url=' + encodeURIComponent(jfUrl) + '&key=' + encodeURIComponent(jfKey));
         const d = await res.json();
         el.innerHTML = d.ok ? '<span style="color:#86efac;">✓ ' + d.msg + '</span>' : '<span class="err">✗ ' + d.msg + '</span>';
       }} catch(e) {{
@@ -2129,7 +2185,10 @@ def route_import(
     category: str = Form("Serien"),
     mode: str = Form("strm"),
     subscribe: Optional[str] = Form(None),
-    is_movie: Optional[str] = Form(None)
+    is_movie: Optional[str] = Form(None),
+    return_tab: str = Form("library"),
+    search_q: str = Form(""),
+    search_channel: str = Form("")
 ):
     try:
         items = json.loads(raw_items)
@@ -2141,6 +2200,12 @@ def route_import(
         args=(show_title, channel, items, mode, bool(subscribe), category, bool(is_movie)),
         daemon=True
     ).start()
+
+    if return_tab == "search" and search_q:
+        import urllib.parse
+        q_enc = urllib.parse.quote(search_q)
+        ch_enc = urllib.parse.quote(search_channel)
+        return RedirectResponse(f"/?tab=search&q={q_enc}&channel={ch_enc}", status_code=303)
     return RedirectResponse("/?tab=library", status_code=303)
 
 
