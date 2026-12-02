@@ -908,6 +908,8 @@ def cleanup_inactive_subscriptions(check_mediathek: bool = False) -> int:
 
     removed = 0
     for sub_id, sub in subs:
+        if sub.get("status") == "paused":
+            continue
         show_name = sub.get("show", "").strip()
         clean_show = re.sub(r"\s*\([^\)]+\)$", "", show_name).strip().lower()
         safe_show = sanitize_filename(show_name).lower()
@@ -1422,6 +1424,8 @@ def run_subscription_sync():
     for sub in subs:
         if cancel_requested.is_set():
             break
+        if sub.get("status") == "paused":
+            continue
         try:
             results = query_mediathek(sub["show"], channel=sub.get("channel", ""), size=50)
             exact = [r for r in results if r.get("topic", "").lower() == sub["show"].lower()]
@@ -1679,6 +1683,30 @@ def route_cleanup_duplicates():
 
 
 
+def safe_remove_path(p: Path):
+    if not p.exists():
+        return
+    try:
+        if p.is_dir():
+            for child in p.rglob("*"):
+                try:
+                    os.chmod(child, 0o777)
+                except Exception:
+                    pass
+            try:
+                os.chmod(p, 0o777)
+            except Exception:
+                pass
+            shutil.rmtree(p, ignore_errors=True)
+        else:
+            try:
+                os.chmod(p, 0o777)
+            except Exception:
+                pass
+            p.unlink(missing_ok=True)
+    except Exception as e:
+        print(f"[Delete Warning] {p}: {e}")
+
 def run_delete_entry_task(entry_id: str):
     progress_state.update({
         "active": True,
@@ -1701,25 +1729,27 @@ def run_delete_entry_task(entry_id: str):
 
             if base:
                 for suffix in (".strm", ".mp4", ".nfo", ".de.srt", ".de.vtt"):
-                    base.with_suffix(suffix).unlink(missing_ok=True)
-                base.with_name(base.stem + "-thumb.jpg").unlink(missing_ok=True)
+                    safe_remove_path(base.with_suffix(suffix))
+                safe_remove_path(base.with_name(base.stem + "-thumb.jpg"))
 
             if fp and fp.exists():
-                fp.unlink(missing_ok=True)
+                safe_remove_path(fp)
+
+            progress_state["percent"] = 70
+            time.sleep(0.3)
 
             # Pruefen, ob die uebergeordneten Ordner (Season / Show) jetzt leer sind
             if base and base.parent.exists():
                 parent_dir = base.parent
-                # Falls Season-Ordner leer
                 remaining_season = [f for f in parent_dir.iterdir() if f.suffix.lower() in (".strm", ".mp4")]
                 if not remaining_season:
-                    shutil.rmtree(parent_dir, ignore_errors=True)
+                    safe_remove_path(parent_dir)
 
                 show_dir = parent_dir.parent if parent_dir.name.startswith("Season ") else parent_dir
                 if show_dir.exists() and show_dir.is_dir():
                     remaining_show = [f for f in show_dir.rglob("*") if f.suffix.lower() in (".strm", ".mp4")]
                     if not remaining_show:
-                        shutil.rmtree(show_dir, ignore_errors=True)
+                        safe_remove_path(show_dir)
 
             del state["entries"][entry_id]
             save_state(state)
@@ -1749,6 +1779,8 @@ def run_delete_show_task(show_name: str):
         cfg = load_config()
         state = load_state()
         clean_target = re.sub(r"\s*\([^\)]+\)$", "", show_name).strip().lower()
+        safe_show = sanitize_filename(show_name).lower()
+        clean_safe_show = sanitize_filename(clean_target).lower()
 
         # 1. Passende Eintraege aus state['entries'] loeschen und Dateien entfernen
         removed_entries = 0
@@ -1756,7 +1788,7 @@ def run_delete_show_task(show_name: str):
 
         for eid, entry in list(state.get("entries", {}).items()):
             e_show = re.sub(r"\s*\([^\)]+\)$", "", entry.get("show") or "").strip().lower()
-            if e_show == clean_target:
+            if e_show in (clean_target, safe_show, clean_safe_show):
                 removed_entries += 1
                 base_str = entry.get("base_path", "")
                 fp_str = entry.get("file_path", "")
@@ -1765,48 +1797,44 @@ def run_delete_show_task(show_name: str):
 
                 if base:
                     for suffix in (".strm", ".mp4", ".nfo", ".de.srt", ".de.vtt"):
-                        base.with_suffix(suffix).unlink(missing_ok=True)
-                    base.with_name(base.stem + "-thumb.jpg").unlink(missing_ok=True)
+                        safe_remove_path(base.with_suffix(suffix))
+                    safe_remove_path(base.with_name(base.stem + "-thumb.jpg"))
                     parent_dir = base.parent
                     show_dir = parent_dir.parent if parent_dir.name.startswith("Season ") else parent_dir
                     if show_dir.exists():
                         show_dirs_to_clean.add(show_dir)
 
                 if fp and fp.exists():
-                    fp.unlink(missing_ok=True)
+                    safe_remove_path(fp)
 
                 del state["entries"][eid]
 
         progress_state["percent"] = 50
+        time.sleep(0.3)
 
         # Verzeichnisse aus Eintraegen entfernen
         for sdir in show_dirs_to_clean:
-            if sdir.exists() and sdir.is_dir():
-                shutil.rmtree(sdir, ignore_errors=True)
+            safe_remove_path(sdir)
 
         # 2. Festplatte gruendlich nach Ordnern mit diesem Namen durchsuchen
         media_root = Path(cfg.get("media_root", "/media"))
-        safe_show = sanitize_filename(show_name).lower()
-        clean_safe_show = sanitize_filename(clean_target).lower()
 
         if media_root.exists():
             for p in list(media_root.iterdir()):
                 if p.is_dir():
-                    # Pruefen ob Wurzelordner selbst so heisst
                     if p.name.lower() in (safe_show, clean_safe_show, clean_target):
-                        shutil.rmtree(p, ignore_errors=True)
+                        safe_remove_path(p)
                         continue
-                    # Unterordner pruefen
                     for sub_dir in list(p.iterdir()):
                         if sub_dir.is_dir() and sub_dir.name.lower() in (safe_show, clean_safe_show, clean_target):
-                            shutil.rmtree(sub_dir, ignore_errors=True)
+                            safe_remove_path(sub_dir)
 
         progress_state["percent"] = 75
 
         # 3. Passende Abonnements entfernen
         for sub_id, sub in list(state.get("subscriptions", {}).items()):
             s_show = re.sub(r"\s*\([^\)]+\)$", "", sub.get("show") or "").strip().lower()
-            if s_show == clean_target:
+            if s_show in (clean_target, safe_show, clean_safe_show):
                 del state["subscriptions"][sub_id]
 
         save_state(state)
@@ -1870,8 +1898,32 @@ def route_clear_all_subs():
 def delete_sub(sub_id: str):
     state = load_state()
     if sub_id in state.get("subscriptions", {}):
+        sub_name = state["subscriptions"][sub_id].get("show", "Sendung")
         del state["subscriptions"][sub_id]
         save_state(state)
+        progress_state["last_msg"] = f"Abonnement für '{sub_name}' gekündigt (Dateien auf Festplatte bleiben erhalten)."
+    return RedirectResponse("/?tab=library", status_code=303)
+
+
+@app.post("/sub/pause/{sub_id}")
+def pause_sub(sub_id: str):
+    state = load_state()
+    if sub_id in state.get("subscriptions", {}):
+        state["subscriptions"][sub_id]["status"] = "paused"
+        sub_name = state["subscriptions"][sub_id].get("show", "Sendung")
+        save_state(state)
+        progress_state["last_msg"] = f"Abo für '{sub_name}' angehalten. Es werden keine neuen Folgen geladen."
+    return RedirectResponse("/?tab=library", status_code=303)
+
+
+@app.post("/sub/resume/{sub_id}")
+def resume_sub(sub_id: str):
+    state = load_state()
+    if sub_id in state.get("subscriptions", {}):
+        state["subscriptions"][sub_id]["status"] = "active"
+        sub_name = state["subscriptions"][sub_id].get("show", "Sendung")
+        save_state(state)
+        progress_state["last_msg"] = f"Abo für '{sub_name}' wieder aktiviert!"
     return RedirectResponse("/?tab=library", status_code=303)
 
 
@@ -2067,7 +2119,7 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
             up_btn = f'''<form method="post" action="/upgrade/{ep['id']}" style="display:inline;">
                         <button type="submit" class="btn-sm">Als MP4 laden</button>
                     </form>''' if ep.get("mode") == "strm" else ""
-            del_btn = f'''<form method="post" action="/delete/{ep['id']}" style="display:inline;" onsubmit="return confirm('Diese Folge wirklich von der Festplatte löschen?');">
+            del_btn = f'''<form method="post" action="/delete/{ep['id']}" style="display:inline;" onsubmit="if(confirm('Diese Folge wirklich von der Festplatte löschen?')){{showInstantProgress('Lösche Folge von Festplatte...'); return true;}} return false;">
                     <button type="submit" class="btn-danger-sm" title="Diese einzelne Folge von der Festplatte löschen">🗑️ Folge löschen</button>
                 </form>'''
             ep_rows += f'''
@@ -2092,7 +2144,7 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
                 </div>
                 <div>
                     {fetch_all_btn} {download_all_btn}
-                    <form method="post" action="/delete/show" style="display:inline;" onsubmit="return confirm('Möchtest du die gesamte Sendung \'{html.escape(s_title)}\' und ALLE zugehörigen Dateien unwiderruflich von der Festplatte löschen?');">
+                    <form method="post" action="/delete/show" style="display:inline;" onsubmit="if(confirm('Möchtest du die gesamte Sendung \'{html.escape(s_title)}\' und ALLE zugehörigen Dateien unwiderruflich von der Festplatte löschen?')){{showInstantProgress('Lösche Sendung und Dateien von Festplatte...'); return true;}} return false;">
                         <input type="hidden" name="show_name" value="{html.escape(s_title)}">
                         <button type="submit" class="btn-danger-sm" style="background:#dc2626; padding:5px 10px; font-weight:600;" title="Löscht die gesamte Sendung, alle Staffeln und Dateien von der Festplatte">🗑️ Sendung & alle Dateien löschen</button>
                     </form>
@@ -2125,26 +2177,50 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
             return f'<span class="badge ok">{ep_c} Folgen</span>'
         return '<span class="badge" style="background:#7f1d1d; color:#fca5a5;">Inaktiv (0 Folgen)</span>'
 
-    sub_rows = "".join(
+    active_subs = [s for s in subs if s.get("status") != "paused"]
+    paused_subs = [s for s in subs if s.get("status") == "paused"]
+
+    active_sub_rows = "".join(
         f'''<tr>
             <td><strong>{html.escape(s['show'])}</strong> ({html.escape(s.get('channel',''))})</td>
             <td><span class="cat-pill">{html.escape(s.get('category','Serien'))}</span></td>
             <td>{get_sub_status(s)}</td>
             <td>{html.escape(s.get('mode','strm').upper())}</td>
             <td style="text-align:right;">
-                <form method="post" action="/sub/delete/{s['id']}" style="display:inline;">
-                    <button type="submit" class="btn-sm" style="background:#4b5563;" title="Beendet nur den automatischen Download. Vorhandene Dateien bleiben erhalten.">Kündigen</button>
+                <form method="post" action="/sub/pause/{s['id']}" style="display:inline;" onsubmit="showInstantProgress('Pausiere Abo...');">
+                    <button type="submit" class="btn-sm" style="background:#d97706; color:#fff; font-weight:500;" title="Pausiert das Abo. Bestehende Dateien bleiben auf der Festplatte erhalten.">⏸️ Anhalten</button>
                 </form>
-                <form method="post" action="/sub/delete-with-files/{s['id']}" style="display:inline; margin-left:4px;" onsubmit="return confirm('Möchtest du das Abo kündigen UND alle vorhandenen Dateien dieser Sendung unwiderruflich von der Festplatte löschen?');">
-                    <button type="submit" class="btn-danger-sm" style="background:#b91c1c;" title="Beendet das Abo und löscht alle Dateien von der Festplatte">Kündigen & Löschen</button>
+                <form method="post" action="/sub/delete-with-files/{s['id']}" style="display:inline; margin-left:4px;" onsubmit="if(confirm('Möchtest du das Abo kündigen UND alle vorhandenen Dateien dieser Sendung unwiderruflich von der Festplatte löschen?')){{showInstantProgress('Lösche Abo & Dateien...'); return true;}} return false;">
+                    <button type="submit" class="btn-danger-sm" style="background:#dc2626;" title="Beendet das Abo und löscht alle Dateien von der Festplatte">🗑️ Kündigen & Löschen</button>
                 </form>
-                <form method="post" action="/show/download-all" style="display:inline; margin-left:6px;">
+                <form method="post" action="/show/download-all" style="display:inline; margin-left:6px;" onsubmit="showInstantProgress('Starte MP4-Downloads...');">
                     <input type="hidden" name="show_name" value="{html.escape(s['show'])}">
                     <button type="submit" class="btn-sm" style="background:#2563eb;">Alle als MP4 laden</button>
                 </form>
             </td>
         </tr>'''
-        for s in subs
+        for s in active_subs
+    )
+
+    paused_sub_rows = "".join(
+        f'''<tr>
+            <td><strong style="color:#fcd34d;">{html.escape(s['show'])}</strong> ({html.escape(s.get('channel',''))})</td>
+            <td><span class="cat-pill">{html.escape(s.get('category','Serien'))}</span></td>
+            <td>{get_sub_status(s)}</td>
+            <td>{html.escape(s.get('mode','strm').upper())}</td>
+            <td style="text-align:right;">
+                <form method="post" action="/sub/resume/{s['id']}" style="display:inline;" onsubmit="showInstantProgress('Aktiviere Abo wieder...');">
+                    <button type="submit" class="btn-sm" style="background:#15803d; color:#fff; font-weight:600;" title="Abo wieder aktivieren. Künftig werden wieder neue Folgen geladen.">▶️ Wieder aktivieren</button>
+                </form>
+                <form method="post" action="/sub/delete/{s['id']}" style="display:inline; margin-left:4px;" onsubmit="return confirm('Angehaltenes Abo wirklich aus der Liste entfernen? (Vorhandene Dateien bleiben auf der Festplatte erhalten)');">
+                    <button type="submit" class="btn-sm" style="background:#4b5563;" title="Aus Liste entfernen (Dateien behalten)">Entfernen</button>
+                </form>
+                <form method="post" action="/sub/delete-with-files/{s['id']}" style="display:inline; margin-left:4px;" onsubmit="if(confirm('Angehaltenes Abo entfernen UND alle zugehörigen Dateien von der Festplatte löschen?')){{showInstantProgress('Lösche Abo & Dateien...'); return true;}} return false;">
+                    <button type="submit" class="btn-danger-sm" style="background:#dc2626;" title="Abo entfernen und alle Dateien von der Festplatte löschen">🗑️ Samt Dateien löschen</button>
+                </form>
+            </td>
+        </tr>'''
+        for s in paused_subs
     )
 
     return f"""<!doctype html>
@@ -2340,9 +2416,25 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
     {f"""
     <table>
       <thead><tr><th>Titel</th><th>Zielordner</th><th>Status</th><th>Modus</th><th style="text-align:right;">Aktion</th></tr></thead>
-      <tbody>{sub_rows}</tbody>
+      <tbody>{active_sub_rows}</tbody>
     </table>
-    """ if subs else "<span class='muted'>Keine aktiven Abonnements vorhanden.</span>"}
+    """ if active_subs else "<span class='muted'>Keine aktiven Abonnements vorhanden.</span>"}
+  </div>
+
+  <div class="card" style="margin-bottom:14px; border-left: 3px solid #d97706;">
+    <div class="card-head" style="margin-bottom:8px;">
+      <div>
+        <strong>Angehaltene Abonnements</strong>
+        <span class="badge" style="background:#78350f; color:#fde68a; margin-left:6px;">{len(paused_subs)}</span>
+        <span class="muted" style="margin-left:8px; font-size:0.83rem;">Pausierte Sendungen. Dateien bleiben auf der Festplatte erhalten.</span>
+      </div>
+    </div>
+    {f"""
+    <table>
+      <thead><tr><th>Titel</th><th>Zielordner</th><th>Status</th><th>Modus</th><th style="text-align:right;">Aktion</th></tr></thead>
+      <tbody>{paused_sub_rows}</tbody>
+    </table>
+    """ if paused_subs else "<span class='muted'>Keine angehaltenen Abonnements vorhanden.</span>"}
   </div>
 
   <h4 style="margin:16px 0 8px 0;">Alle Medienordner ({len(sorted_shows)})</h4>
@@ -2398,6 +2490,16 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
   ''' if tab == 'settings' else ''}
 
   <script>
+    function showInstantProgress(msg) {{
+      const box = document.getElementById('progressBox');
+      if (box) {{
+        box.style.display = 'block';
+        document.getElementById('progressText').innerText = msg || 'Verarbeite...';
+        document.getElementById('progressFill').style.width = '40%';
+      }}
+    }}
+
+    let lastFinishedMsg = '';
     async function checkProgress() {{
       try {{
         const res = await fetch('/api/progress');
@@ -2408,14 +2510,22 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
           document.getElementById('progressText').innerText = data.current ? data.current : 'Verarbeite...';
           document.getElementById('progressFill').style.width = data.percent + '%';
         }} else {{
-          if (box.style.display === 'block') {{
+          if (data.last_msg && data.last_msg !== lastFinishedMsg) {{
+            box.style.display = 'block';
+            document.getElementById('progressFill').style.width = '100%';
+            document.getElementById('progressText').innerHTML = '<span style="color:#86efac; font-weight:600;">✓ ' + data.last_msg + '</span>';
+            lastFinishedMsg = data.last_msg;
+            setTimeout(() => {{
+              box.style.display = 'none';
+              window.location.reload();
+            }}, 3000);
+          }} else if (!data.last_msg && box.style.display === 'block') {{
             box.style.display = 'none';
-            window.location.reload();
           }}
         }}
       }} catch (e) {{}}
     }}
-    setInterval(checkProgress, 1200);
+    setInterval(checkProgress, 800);
 
     async function testJellyfin() {{
       const el = document.getElementById('jfResult');
