@@ -1678,72 +1678,173 @@ def route_cleanup_duplicates():
     return RedirectResponse("/?tab=library", status_code=303)
 
 
+
+def run_delete_entry_task(entry_id: str):
+    progress_state.update({
+        "active": True,
+        "percent": 25,
+        "done": 0,
+        "total": 1,
+        "current": "Lösche Beitrag von Festplatte...",
+        "last_msg": ""
+    })
+    try:
+        state = load_state()
+        entry = state.get("entries", {}).get(entry_id)
+        if entry:
+            title = entry.get("title") or entry.get("show") or "Beitrag"
+            progress_state["current"] = f"Lösche: {title}..."
+            base_str = entry.get("base_path", "")
+            fp_str = entry.get("file_path", "")
+            base = Path(base_str) if base_str else None
+            fp = Path(fp_str) if fp_str else None
+
+            if base:
+                for suffix in (".strm", ".mp4", ".nfo", ".de.srt", ".de.vtt"):
+                    base.with_suffix(suffix).unlink(missing_ok=True)
+                base.with_name(base.stem + "-thumb.jpg").unlink(missing_ok=True)
+
+            if fp and fp.exists():
+                fp.unlink(missing_ok=True)
+
+            # Pruefen, ob die uebergeordneten Ordner (Season / Show) jetzt leer sind
+            if base and base.parent.exists():
+                parent_dir = base.parent
+                # Falls Season-Ordner leer
+                remaining_season = [f for f in parent_dir.iterdir() if f.suffix.lower() in (".strm", ".mp4")]
+                if not remaining_season:
+                    shutil.rmtree(parent_dir, ignore_errors=True)
+
+                show_dir = parent_dir.parent if parent_dir.name.startswith("Season ") else parent_dir
+                if show_dir.exists() and show_dir.is_dir():
+                    remaining_show = [f for f in show_dir.rglob("*") if f.suffix.lower() in (".strm", ".mp4")]
+                    if not remaining_show:
+                        shutil.rmtree(show_dir, ignore_errors=True)
+
+            del state["entries"][entry_id]
+            save_state(state)
+            reconcile_state_with_disk()
+            cleanup_inactive_subscriptions(check_mediathek=False)
+            trigger_jellyfin_refresh(load_config())
+            progress_state["percent"] = 100
+            progress_state["last_msg"] = f"Beitrag '{title}' erfolgreich von Festplatte gelöscht."
+        else:
+            progress_state["last_msg"] = "Eintrag nicht mehr in der Datenbank vorhanden."
+    except Exception as e:
+        progress_state["last_msg"] = f"Fehler beim Löschen: {e}"
+    finally:
+        progress_state["active"] = False
+
+
+def run_delete_show_task(show_name: str):
+    progress_state.update({
+        "active": True,
+        "percent": 15,
+        "done": 0,
+        "total": 1,
+        "current": f"Lösche Sendung: {show_name}...",
+        "last_msg": ""
+    })
+    try:
+        cfg = load_config()
+        state = load_state()
+        clean_target = re.sub(r"\s*\([^\)]+\)$", "", show_name).strip().lower()
+
+        # 1. Passende Eintraege aus state['entries'] loeschen und Dateien entfernen
+        removed_entries = 0
+        show_dirs_to_clean = set()
+
+        for eid, entry in list(state.get("entries", {}).items()):
+            e_show = re.sub(r"\s*\([^\)]+\)$", "", entry.get("show") or "").strip().lower()
+            if e_show == clean_target:
+                removed_entries += 1
+                base_str = entry.get("base_path", "")
+                fp_str = entry.get("file_path", "")
+                base = Path(base_str) if base_str else None
+                fp = Path(fp_str) if fp_str else None
+
+                if base:
+                    for suffix in (".strm", ".mp4", ".nfo", ".de.srt", ".de.vtt"):
+                        base.with_suffix(suffix).unlink(missing_ok=True)
+                    base.with_name(base.stem + "-thumb.jpg").unlink(missing_ok=True)
+                    parent_dir = base.parent
+                    show_dir = parent_dir.parent if parent_dir.name.startswith("Season ") else parent_dir
+                    if show_dir.exists():
+                        show_dirs_to_clean.add(show_dir)
+
+                if fp and fp.exists():
+                    fp.unlink(missing_ok=True)
+
+                del state["entries"][eid]
+
+        progress_state["percent"] = 50
+
+        # Verzeichnisse aus Eintraegen entfernen
+        for sdir in show_dirs_to_clean:
+            if sdir.exists() and sdir.is_dir():
+                shutil.rmtree(sdir, ignore_errors=True)
+
+        # 2. Festplatte gruendlich nach Ordnern mit diesem Namen durchsuchen
+        media_root = Path(cfg.get("media_root", "/media"))
+        safe_show = sanitize_filename(show_name).lower()
+        clean_safe_show = sanitize_filename(clean_target).lower()
+
+        if media_root.exists():
+            for p in list(media_root.iterdir()):
+                if p.is_dir():
+                    # Pruefen ob Wurzelordner selbst so heisst
+                    if p.name.lower() in (safe_show, clean_safe_show, clean_target):
+                        shutil.rmtree(p, ignore_errors=True)
+                        continue
+                    # Unterordner pruefen
+                    for sub_dir in list(p.iterdir()):
+                        if sub_dir.is_dir() and sub_dir.name.lower() in (safe_show, clean_safe_show, clean_target):
+                            shutil.rmtree(sub_dir, ignore_errors=True)
+
+        progress_state["percent"] = 75
+
+        # 3. Passende Abonnements entfernen
+        for sub_id, sub in list(state.get("subscriptions", {}).items()):
+            s_show = re.sub(r"\s*\([^\)]+\)$", "", sub.get("show") or "").strip().lower()
+            if s_show == clean_target:
+                del state["subscriptions"][sub_id]
+
+        save_state(state)
+        reconcile_state_with_disk()
+        cleanup_inactive_subscriptions(check_mediathek=False)
+        trigger_jellyfin_refresh(cfg)
+        progress_state["percent"] = 100
+        progress_state["last_msg"] = f"Sendung '{show_name}' und alle Dateien wurden vollständig gelöscht."
+    except Exception as e:
+        progress_state["last_msg"] = f"Fehler beim Löschen der Sendung: {e}"
+    finally:
+        progress_state["active"] = False
+
+
+def run_delete_sub_with_files_task(sub_id: str):
+    state = load_state()
+    sub = state.get("subscriptions", {}).get(sub_id)
+    if sub:
+        show_name = sub.get("show") or "Sendung"
+        run_delete_show_task(show_name)
+    else:
+        progress_state["last_msg"] = "Abonnement nicht gefunden."
+
 @app.post("/delete/{entry_id}")
 def delete_entry(entry_id: str):
-    state = load_state()
-    entry = state["entries"].get(entry_id)
-    if entry:
-        base = Path(entry.get("base_path", ""))
-        for suffix in (".strm", ".mp4", ".nfo", ".de.srt", ".de.vtt"):
-            base.with_suffix(suffix).unlink(missing_ok=True)
-        base.with_name(base.stem + "-thumb.jpg").unlink(missing_ok=True)
-        del state["entries"][entry_id]
-        save_state(state)
-        trigger_jellyfin_refresh(load_config())
+    threading.Thread(target=run_delete_entry_task, args=(entry_id,), daemon=True).start()
     return RedirectResponse("/?tab=library", status_code=303)
 
 
 @app.post("/delete/show")
 def delete_show(show_name: str = Form(...)):
-    cfg = load_config()
-    state = load_state()
-    removed_count = 0
-    show_dirs_to_clean = set()
+    threading.Thread(target=run_delete_show_task, args=(show_name,), daemon=True).start()
+    return RedirectResponse("/?tab=library", status_code=303)
 
-    clean_target = re.sub(r"\s*\([^\)]+\)$", "", show_name).strip().lower()
 
-    for eid, entry in list(state.get("entries", {}).items()):
-        e_show = re.sub(r"\s*\([^\)]+\)$", "", entry.get("show") or "").strip().lower()
-        if e_show == clean_target:
-            removed_count += 1
-            base = Path(entry.get("base_path", ""))
-            for suffix in (".strm", ".mp4", ".nfo", ".de.srt", ".de.vtt"):
-                base.with_suffix(suffix).unlink(missing_ok=True)
-            base.with_name(base.stem + "-thumb.jpg").unlink(missing_ok=True)
-
-            parent_dir = base.parent
-            show_dir = parent_dir.parent if parent_dir.name.startswith("Season ") else parent_dir
-            if show_dir.exists():
-                show_dirs_to_clean.add(show_dir)
-
-            del state["entries"][eid]
-
-    for sdir in show_dirs_to_clean:
-        shutil.rmtree(sdir, ignore_errors=True)
-
-    for sub_id, sub in list(state.get("subscriptions", {}).items()):
-        s_show = re.sub(r"\s*\([^\)]+\)$", "", sub.get("show") or "").strip().lower()
-        if s_show == clean_target:
-            del state["subscriptions"][sub_id]
-
-    media_root = Path(cfg.get("media_root", "/media"))
-    safe_show = sanitize_filename(show_name)
-    clean_safe_show = sanitize_filename(re.sub(r"\s*\([^\)]+\)$", "", show_name).strip())
-
-    if media_root.exists():
-        for s_name in (safe_show, clean_safe_show):
-            if (media_root / s_name).exists():
-                shutil.rmtree(media_root / s_name, ignore_errors=True)
-            for l1 in media_root.iterdir():
-                if l1.is_dir():
-                    if (l1 / s_name).exists():
-                        shutil.rmtree(l1 / s_name, ignore_errors=True)
-                    for l2 in l1.iterdir():
-                        if l2.is_dir() and (l2 / s_name).exists():
-                            shutil.rmtree(l2 / s_name, ignore_errors=True)
-
-    save_state(state)
-    trigger_jellyfin_refresh(cfg)
+@app.post("/sub/delete-with-files/{sub_id}")
+def delete_sub_with_files(sub_id: str):
+    threading.Thread(target=run_delete_sub_with_files_task, args=(sub_id,), daemon=True).start()
     return RedirectResponse("/?tab=library", status_code=303)
 
 
@@ -1966,8 +2067,8 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
             up_btn = f'''<form method="post" action="/upgrade/{ep['id']}" style="display:inline;">
                         <button type="submit" class="btn-sm">Als MP4 laden</button>
                     </form>''' if ep.get("mode") == "strm" else ""
-            del_btn = f'''<form method="post" action="/delete/{ep['id']}" style="display:inline;" onsubmit="return confirm('Diesen Eintrag wirklich löschen?');">
-                    <button type="submit" class="btn-danger-sm">Löschen</button>
+            del_btn = f'''<form method="post" action="/delete/{ep['id']}" style="display:inline;" onsubmit="return confirm('Diese Folge wirklich von der Festplatte löschen?');">
+                    <button type="submit" class="btn-danger-sm" title="Diese einzelne Folge von der Festplatte löschen">🗑️ Folge löschen</button>
                 </form>'''
             ep_rows += f'''
                 <tr>
@@ -1991,9 +2092,9 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
                 </div>
                 <div>
                     {fetch_all_btn} {download_all_btn}
-                    <form method="post" action="/delete/show" style="display:inline;" onsubmit="return confirm('Möchtest du diese Sendung und alle Dateien wirklich von der Festplatte löschen?');">
+                    <form method="post" action="/delete/show" style="display:inline;" onsubmit="return confirm('Möchtest du die gesamte Sendung \'{html.escape(s_title)}\' und ALLE zugehörigen Dateien unwiderruflich von der Festplatte löschen?');">
                         <input type="hidden" name="show_name" value="{html.escape(s_title)}">
-                        <button type="submit" class="btn-danger-sm">Löschen</button>
+                        <button type="submit" class="btn-danger-sm" style="background:#dc2626; padding:5px 10px; font-weight:600;" title="Löscht die gesamte Sendung, alle Staffeln und Dateien von der Festplatte">🗑️ Sendung & alle Dateien löschen</button>
                     </form>
                 </div>
             </div>
@@ -2032,7 +2133,10 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
             <td>{html.escape(s.get('mode','strm').upper())}</td>
             <td style="text-align:right;">
                 <form method="post" action="/sub/delete/{s['id']}" style="display:inline;">
-                    <button type="submit" class="btn-danger-sm">Kündigen</button>
+                    <button type="submit" class="btn-sm" style="background:#4b5563;" title="Beendet nur den automatischen Download. Vorhandene Dateien bleiben erhalten.">Kündigen</button>
+                </form>
+                <form method="post" action="/sub/delete-with-files/{s['id']}" style="display:inline; margin-left:4px;" onsubmit="return confirm('Möchtest du das Abo kündigen UND alle vorhandenen Dateien dieser Sendung unwiderruflich von der Festplatte löschen?');">
+                    <button type="submit" class="btn-danger-sm" style="background:#b91c1c;" title="Beendet das Abo und löscht alle Dateien von der Festplatte">Kündigen & Löschen</button>
                 </form>
                 <form method="post" action="/show/download-all" style="display:inline; margin-left:6px;">
                     <input type="hidden" name="show_name" value="{html.escape(s['show'])}">
