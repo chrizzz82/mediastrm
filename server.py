@@ -42,9 +42,45 @@ progress_state = {
 }
 
 CATALOG_PRESETS = {
+    "nachrichten": {
+        "title": "Nachrichten & Aktuelles",
+        "category": "Nachrichten",
+        "is_movie": False,
+        "shows": [
+            {"title": "Tagesschau", "channel": "ARD"},
+            {"title": "Tagesthemen", "channel": "ARD"},
+            {"title": "heute", "channel": "ZDF"},
+            {"title": "heute journal", "channel": "ZDF"},
+            {"title": "heute Xpress", "channel": "ZDF"},
+            {"title": "Bericht aus Berlin", "channel": "ARD"},
+            {"title": "Berlin direkt", "channel": "ZDF"},
+            {"title": "ZDF spezial", "channel": "ZDF"},
+            {"title": "Brennpunkt", "channel": "ARD"}
+        ]
+    },
+    "regional": {
+        "title": "Regional- & Lokalnachrichten (Dritte)",
+        "category": "Regional",
+        "is_movie": False,
+        "shows": [
+            {"title": "Lokalzeit aus Köln", "channel": "WDR"},
+            {"title": "Lokalzeit Ruhr", "channel": "WDR"},
+            {"title": "Lokalzeit Münsterland", "channel": "WDR"},
+            {"title": "Lokalzeit aus Düsseldorf", "channel": "WDR"},
+            {"title": "Lokalzeit Bergisches Land", "channel": "WDR"},
+            {"title": "Hamburg Journal", "channel": "NDR"},
+            {"title": "Hallo Niedersachsen", "channel": "NDR"},
+            {"title": "Schleswig-Holstein Magazin", "channel": "NDR"},
+            {"title": "Abendschau", "channel": "BR"},
+            {"title": "Sachsenspiegel", "channel": "MDR"},
+            {"title": "Landesschau", "channel": "SWR"},
+            {"title": "Abendschau", "channel": "rbb"},
+            {"title": "hessenschau", "channel": "hr"}
+        ]
+    },
     "krimi": {
         "title": "Krimi & Spannung",
-        "category": "Serien",
+        "category": "Krimis",
         "is_movie": False,
         "shows": [
             {"title": "Tatort", "channel": "ARD"},
@@ -94,7 +130,7 @@ CATALOG_PRESETS = {
     },
     "talk": {
         "title": "Talkshows & Politischer Diskurs",
-        "category": "Satire-Talk",
+        "category": "Talk & Satire",
         "is_movie": False,
         "shows": [
             {"title": "Markus Lanz", "channel": "ZDF"},
@@ -109,7 +145,7 @@ CATALOG_PRESETS = {
     },
     "satire": {
         "title": "Satire & Comedy",
-        "category": "Satire-Talk",
+        "category": "Talk & Satire",
         "is_movie": False,
         "shows": [
             {"title": "heute-show", "channel": "ZDF"},
@@ -122,7 +158,7 @@ CATALOG_PRESETS = {
     },
     "kabarett": {
         "title": "Kabarett & Kleinkunst",
-        "category": "Satire-Talk",
+        "category": "Talk & Satire",
         "is_movie": False,
         "shows": [
             {"title": "Mitternachtsspitzen", "channel": "WDR"},
@@ -134,7 +170,7 @@ CATALOG_PRESETS = {
     },
     "doku": {
         "title": "Dokus & Natur",
-        "category": "Dokus",
+        "category": "Dokus & Wissen",
         "is_movie": False,
         "shows": [
             {"title": "Terra X", "channel": "ZDF"},
@@ -147,7 +183,7 @@ CATALOG_PRESETS = {
     },
     "geschichte": {
         "title": "Geschichte & Zeitgeschehen",
-        "category": "Dokus",
+        "category": "Dokus & Wissen",
         "is_movie": False,
         "shows": [
             {"title": "ZDF History", "channel": "ZDF"},
@@ -159,7 +195,7 @@ CATALOG_PRESETS = {
     },
     "true_crime": {
         "title": "True Crime & Kriminalistik",
-        "category": "Dokus",
+        "category": "Dokus & Wissen",
         "is_movie": False,
         "shows": [
             {"title": "Verbrechen von nebenan", "channel": "ZDF"},
@@ -167,6 +203,18 @@ CATALOG_PRESETS = {
             {"title": "Täter Opfer Polizei", "channel": "rbb"},
             {"title": "Ermittler!", "channel": "ZDF"},
             {"title": "Anwälte der Toten", "channel": "ZDFinfo"}
+        ]
+    },
+    "wissen": {
+        "title": "Wissenschaft & Technik",
+        "category": "Dokus & Wissen",
+        "is_movie": False,
+        "shows": [
+            {"title": "Quarks", "channel": "WDR"},
+            {"title": "42 - Die Antwort auf fast alles", "channel": "ARTE.DE"},
+            {"title": "Xenius", "channel": "ARTE.DE"},
+            {"title": "Scobel", "channel": "3sat"},
+            {"title": "nano", "channel": "3sat"}
         ]
     },
     "reportage": {
@@ -182,9 +230,9 @@ CATALOG_PRESETS = {
             {"title": "frontal", "channel": "ZDF"}
         ]
     },
-    "verbraucher": {
-        "title": "Verbraucher, Finanzen & Ratgeber",
-        "category": "Verbraucher",
+    "magazine": {
+        "title": "Magazine & Verbraucher",
+        "category": "Magazine",
         "is_movie": False,
         "shows": [
             {"title": "Marktcheck", "channel": "SWR"},
@@ -192,12 +240,13 @@ CATALOG_PRESETS = {
             {"title": "WISO", "channel": "ZDF"},
             {"title": "Markt", "channel": "NDR"},
             {"title": "Super.Markt", "channel": "rbb"},
-            {"title": "Plusminus", "channel": "ARD"}
+            {"title": "Plusminus", "channel": "ARD"},
+            {"title": "c't magazin", "channel": "hr"}
         ]
     },
     "kochen": {
-        "title": "Kochen, Backen & Genuss",
-        "category": "Kochen-Ernaehrung",
+        "title": "Kochen & Genuss",
+        "category": "Kochen & Genuss",
         "is_movie": False,
         "shows": [
             {"title": "Die Küchenschlacht", "channel": "ZDF"},
@@ -220,21 +269,9 @@ CATALOG_PRESETS = {
             {"title": "Rundum gesund", "channel": "SWR"}
         ]
     },
-    "wissen": {
-        "title": "Wissenschaft & Technik",
-        "category": "Wissen",
-        "is_movie": False,
-        "shows": [
-            {"title": "Quarks", "channel": "WDR"},
-            {"title": "42 - Die Antwort auf fast alles", "channel": "ARTE.DE"},
-            {"title": "Xenius", "channel": "ARTE.DE"},
-            {"title": "Scobel", "channel": "3sat"},
-            {"title": "nano", "channel": "3sat"}
-        ]
-    },
     "reise": {
-        "title": "Reise, Heimat & Eisenbahn",
-        "category": "Reise-Heimat",
+        "title": "Reise & Heimat",
+        "category": "Reise & Heimat",
         "is_movie": False,
         "shows": [
             {"title": "Wunderschön!", "channel": "WDR"},
@@ -269,7 +306,7 @@ CATALOG_PRESETS = {
     },
     "alpen": {
         "title": "Alpen-Kultur (ORF & SRF)",
-        "category": "Reise-Heimat",
+        "category": "Reise & Heimat",
         "is_movie": False,
         "shows": [
             {"title": "Universum", "channel": "ORF"},
@@ -304,7 +341,6 @@ CATALOG_PRESETS = {
         ]
     }
 }
-
 DEFAULT_CONFIG = {
     "media_root": os.environ.get("MEDIA_ROOT", "/media"),
     "base_url": os.environ.get("BASE_URL", "http://localhost:8082"),
@@ -316,7 +352,7 @@ DEFAULT_CONFIG = {
     "auto_cleanup_expired": True,
     "sync_interval_hours": 12,
     "catalog_enabled": True,
-    "catalog_active_presets": ["filme", "krimi", "serien_drama", "talk", "satire", "doku", "geschichte", "reportage", "kochen", "verbraucher", "gesundheit", "kinder"],
+    "catalog_active_presets": ["filme", "krimi", "nachrichten", "regional", "serien_drama", "talk", "satire", "doku", "geschichte", "reportage", "magazine", "kochen", "kinder"],
     "catalog_custom_shows": [],
     "catalog_max_episodes_per_show": 10,
     "catalog_auto_sync": True
@@ -743,6 +779,102 @@ def download_subtitle(sub_url: str, base_path: Path):
         print(f"[Subtitle Error] {sub_url}: {e}")
 
 
+def is_dated_show_or_category(category: str, show_title: str) -> bool:
+    if category in ("Nachrichten", "Regional"):
+        return True
+    s_low = (show_title or "").lower()
+    dated_keywords = [
+        "tagesschau", "tagesthemen", "heute journal", "heute xpress", "heute 19:00",
+        "lokalzeit", "hamburg journal", "hallo niedersachsen", "schleswig-holstein magazin",
+        "abendschau", "sachsenspiegel", "landesschau", "hessenschau", "morgenecho",
+        "mittagsmagazin", "morgenmagazin", "moma", "mima", "nachtmagazin", "buten un binnen"
+    ]
+    return any(k in s_low for k in dated_keywords)
+
+
+def check_stream_url_alive(url: str, timeout: int = 6) -> bool:
+    if not url or not url.startswith("http"):
+        return False
+    try:
+        h = requests.head(url, headers={"User-Agent": USER_AGENT}, timeout=timeout, allow_redirects=True)
+        if h.status_code in (200, 206, 301, 302, 307, 308):
+            return True
+        if h.status_code in (404, 410, 403):
+            return False
+        r = requests.get(url, headers={"User-Agent": USER_AGENT, "Range": "bytes=0-10"}, stream=True, timeout=timeout, allow_redirects=True)
+        if r.status_code in (200, 206, 301, 302):
+            return True
+        if r.status_code in (404, 410, 403):
+            return False
+    except Exception:
+        return True
+    return True
+
+
+def run_cleanup_dead_links():
+    cancel_requested.clear()
+    state = load_state()
+    entries = list(state.get("entries", {}).items())
+    strm_entries = [e for e in entries if e[1].get("mode") == "strm" and e[1].get("direct_url")]
+
+    progress_state.update({
+        "active": True,
+        "percent": 0,
+        "done": 0,
+        "total": max(1, len(strm_entries)),
+        "current": "Prüfe Erreichbarkeit der Streams...",
+        "last_msg": ""
+    })
+
+    removed_count = 0
+    changed = False
+    affected_dirs = set()
+
+    try:
+        for idx, (eid, entry) in enumerate(strm_entries, start=1):
+            if cancel_requested.is_set():
+                progress_state["last_msg"] = "Prüfung abgebrochen."
+                break
+
+            title = entry.get("title") or entry.get("show") or "Stream"
+            progress_state["current"] = f"Prüfe: {title} ({idx}/{len(strm_entries)})"
+            progress_state["done"] = idx
+            progress_state["percent"] = int((idx / len(strm_entries)) * 100)
+
+            url = entry.get("direct_url", "")
+            if not check_stream_url_alive(url):
+                base = Path(entry.get("base_path", ""))
+                for ext in (".strm", ".mp4", ".nfo", ".de.srt", ".de.vtt"):
+                    base.with_suffix(ext).unlink(missing_ok=True)
+                base.with_name(base.stem + "-thumb.jpg").unlink(missing_ok=True)
+
+                if base.parent.exists():
+                    affected_dirs.add(base.parent)
+                    if base.parent.parent.exists():
+                        affected_dirs.add(base.parent.parent)
+
+                del state["entries"][eid]
+                removed_count += 1
+                changed = True
+
+        for d in sorted(affected_dirs, key=lambda p: len(str(p)), reverse=True):
+            if d.exists() and d.is_dir():
+                rem = [f for f in d.iterdir() if f.name not in ("tvshow.nfo", "poster.jpg", "backdrop.jpg", "folder.jpg")]
+                if not rem:
+                    shutil.rmtree(d, ignore_errors=True)
+
+        if changed:
+            save_state(state)
+            cfg = load_config()
+            trigger_jellyfin_refresh(cfg)
+
+        progress_state["last_msg"] = f"Tote-Links-Bereinigung fertig: {removed_count} abgelaufene Beiträge entfernt."
+    except Exception as e:
+        progress_state["last_msg"] = f"Fehler bei Link-Prüfung: {e}"
+    finally:
+        progress_state["active"] = False
+
+
 def import_mediathek_items(
     show_title: str,
     channel: str,
@@ -904,19 +1036,32 @@ def import_mediathek_items(
                 if not stream_url:
                     continue
 
-                season_num, ep_num = extract_season_episode(raw_ep_title, default_ep=idx)
-                season_dir = show_dir / f"Season {season_num:02d}"
-                season_dir.mkdir(parents=True, exist_ok=True)
-
-                safe_ep = sanitize_filename(ep_title, max_len=80)
-                base_name = f"{sanitize_filename(show_title, max_len=45)} - S{season_num:02d}E{ep_num:02d} - {safe_ep}"
-                base_path = season_dir / base_name
-
-                entry_id = make_entry_id(f"mvw_{sanitize_filename(show_title)}_{normalize_title(show_title, ep_title)}")
-
                 ts = it.get("timestamp") or 0
                 aired = datetime.fromtimestamp(ts).strftime("%Y-%m-%d") if ts else ""
                 duration_min = max(1, int((it.get("duration") or 0) / 60))
+
+                is_dated = is_dated_show_or_category(category, show_title)
+                if is_dated:
+                    dt = datetime.fromtimestamp(ts) if ts else datetime.now()
+                    season_num = dt.year
+                    ep_num = int(dt.strftime("%m%d"))
+                    iso_date = dt.strftime("%Y-%m-%d")
+                    season_dir = show_dir / f"Season {season_num}"
+                    season_dir.mkdir(parents=True, exist_ok=True)
+
+                    safe_ep = sanitize_filename(ep_title, max_len=70)
+                    base_name = f"{sanitize_filename(show_title, max_len=38)} - S{season_num}E{dt.strftime('%m%d')} - {iso_date} - {safe_ep}"
+                    base_path = season_dir / base_name
+                    entry_id = make_entry_id(f"mvw_{sanitize_filename(show_title)}_{season_num}_{ep_num}_{safe_ep}")
+                else:
+                    season_num, ep_num = extract_season_episode(raw_ep_title, default_ep=idx)
+                    season_dir = show_dir / f"Season {season_num:02d}"
+                    season_dir.mkdir(parents=True, exist_ok=True)
+
+                    safe_ep = sanitize_filename(ep_title, max_len=80)
+                    base_name = f"{sanitize_filename(show_title, max_len=45)} - S{season_num:02d}E{ep_num:02d} - {safe_ep}"
+                    base_path = season_dir / base_name
+                    entry_id = make_entry_id(f"mvw_{sanitize_filename(show_title)}_{normalize_title(show_title, ep_title)}")
 
                 progress_state["current"] = f"{ep_title} ({idx}/{len(deduped_items)})"
 
@@ -959,7 +1104,7 @@ def import_mediathek_items(
                 thumb_file = base_path.with_name(base_path.stem + "-thumb.jpg")
                 if fetch_thumbnail(it.get("url_website", ""), thumb_file, stream_url):
                     ensure_category_art(target_category_dir, thumb_file)
-                    for art_name in ("poster.jpg", "backdrop.jpg", f"season{season_num:02d}-poster.jpg"):
+                    for art_name in ("poster.jpg", "backdrop.jpg", f"season{season_num}-poster.jpg" if is_dated else f"season{season_num:02d}-poster.jpg"):
                         art_path = show_dir / art_name
                         if not art_path.exists():
                             shutil.copy2(thumb_file, art_path)
@@ -1135,23 +1280,7 @@ def run_subscription_sync():
             print(f"[Abo-Sync] {sub['show']}: {e}")
 
     if cfg.get("auto_cleanup_expired", True):
-        state = load_state()
-        changed = False
-        for eid, entry in list(state.get("entries", {}).items()):
-            if entry.get("mode") == "strm" and entry.get("direct_url"):
-                try:
-                    head = requests.head(entry["direct_url"], timeout=6, allow_redirects=True)
-                    if head.status_code in (404, 410):
-                        Path(entry["file_path"]).unlink(missing_ok=True)
-                        base = Path(entry["base_path"])
-                        base.with_suffix(".nfo").unlink(missing_ok=True)
-                        del state["entries"][eid]
-                        changed = True
-                except Exception:
-                    pass
-        if changed:
-            save_state(state)
-            trigger_jellyfin_refresh(cfg)
+        run_cleanup_dead_links()
 
 
 def run_catalog_sync():
@@ -1232,6 +1361,8 @@ def background_loop():
         run_subscription_sync()
         if cfg.get("catalog_enabled", True) and cfg.get("catalog_auto_sync", True):
             run_catalog_sync()
+        if cfg.get("auto_cleanup_expired", True):
+            run_cleanup_dead_links()
 
 
 threading.Thread(target=background_loop, daemon=True).start()
@@ -1367,6 +1498,12 @@ def route_fetch_all(show_name: str = Form(...), channel: str = Form(""), categor
 @app.post("/show/download-all")
 def route_download_all(show_name: str = Form(...)):
     threading.Thread(target=run_show_download_all, args=(show_name,), daemon=True).start()
+    return RedirectResponse("/?tab=library", status_code=303)
+
+
+@app.post("/library/cleanup-dead-links")
+def route_cleanup_dead_links():
+    threading.Thread(target=run_cleanup_dead_links, daemon=True).start()
     return RedirectResponse("/?tab=library", status_code=303)
 
 
@@ -1574,17 +1711,19 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
                         <input type="hidden" name="channel" value="{html.escape(chan)}">
                         <input type="hidden" name="raw_items" value="{html.escape(json.dumps(items))}">
                         <select name="category">
-                          <option value="Serien">📁 Krimi & Spannung (Serien)</option>
-                          <option value="Filme">📁 Spielfilme (Filme)</option>
-                          <option value="Kochen-Ernaehrung">📁 Kochen & Ernährung</option>
-                          <option value="Verbraucher">📁 Verbraucher & Ratgeber</option>
-                          <option value="Dokus">📁 Dokus & Natur</option>
-                          <option value="Wissen">📁 Wissenschaft & Technik</option>
-                          <option value="Reise-Heimat">📁 Reise & Heimat</option>
-                          <option value="Gesundheit">📁 Gesundheit & Medizin</option>
-                          <option value="Satire-Talk">📁 Satire & Comedy</option>
+                          <option value="Nachrichten">📁 Nachrichten & Aktuelles</option>
+                          <option value="Regional">📁 Regional- & Lokalnachrichten</option>
+                          <option value="Krimis">📁 Krimi & Spannung</option>
+                          <option value="Serien">📁 Serien & Drama</option>
+                          <option value="Talk & Satire">📁 Talk & Satire</option>
+                          <option value="Dokus & Wissen">📁 Dokus & Wissen</option>
                           <option value="Reportagen">📁 Reportagen & Investigativ</option>
-                          <option value="Kultur">📁 Kultur, Musik & Theater</option>
+                          <option value="Magazine">📁 Magazine & Verbraucher</option>
+                          <option value="Kochen & Genuss">📁 Kochen & Genuss</option>
+                          <option value="Gesundheit">📁 Gesundheit & Medizin</option>
+                          <option value="Reise & Heimat">📁 Reise & Heimat</option>
+                          <option value="Kultur">📁 Kultur & Musik</option>
+                          <option value="Filme">📁 Spielfilme (Filme)</option>
                           <option value="Kinder">📁 Kinder & Familie</option>
                           <option value="Sport">📁 Sport & Highlights</option>
                         </select>
@@ -1820,17 +1959,19 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
     <form method="post" action="/catalog/add-custom" class="inline-form" style="margin-bottom:10px;">
       <input type="text" name="show_title" placeholder="Sendungstitel (z.B. Tatort, heute-show)..." style="min-width:240px;" required>
       <select name="category">
-        <option value="Serien">📁 Krimi & Spannung (Serien)</option>
-        <option value="Filme">📁 Spielfilme (Filme)</option>
-        <option value="Kochen-Ernaehrung">📁 Kochen & Ernährung</option>
-        <option value="Verbraucher">📁 Verbraucher & Ratgeber</option>
-        <option value="Dokus">📁 Dokus & Natur</option>
-        <option value="Wissen">📁 Wissenschaft & Technik</option>
-        <option value="Reise-Heimat">📁 Reise & Heimat</option>
-        <option value="Gesundheit">📁 Gesundheit & Medizin</option>
-        <option value="Satire-Talk">📁 Satire & Comedy</option>
+        <option value="Nachrichten">📁 Nachrichten & Aktuelles</option>
+        <option value="Regional">📁 Regional- & Lokalnachrichten</option>
+        <option value="Krimis">📁 Krimi & Spannung</option>
+        <option value="Serien">📁 Serien & Drama</option>
+        <option value="Talk & Satire">📁 Talk & Satire</option>
+        <option value="Dokus & Wissen">📁 Dokus & Wissen</option>
         <option value="Reportagen">📁 Reportagen & Investigativ</option>
-        <option value="Kultur">📁 Kultur, Musik & Theater</option>
+        <option value="Magazine">📁 Magazine & Verbraucher</option>
+        <option value="Kochen & Genuss">📁 Kochen & Genuss</option>
+        <option value="Gesundheit">📁 Gesundheit & Medizin</option>
+        <option value="Reise & Heimat">📁 Reise & Heimat</option>
+        <option value="Kultur">📁 Kultur & Musik</option>
+        <option value="Filme">📁 Spielfilme (Filme)</option>
         <option value="Kinder">📁 Kinder & Familie</option>
         <option value="Sport">📁 Sport & Highlights</option>
       </select>
@@ -1867,7 +2008,10 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
         <strong>Medien-Übersicht</strong>
         <span class="muted" style="margin-left:8px;">{len(sorted_shows)} Sendungen/Filme | {count_strm} STRM Streams | {count_mp4} Lokale MP4s</span>
       </div>
-      <div style="display:flex; gap:8px;">
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <form method="post" action="/library/cleanup-dead-links" style="display:inline;">
+          <button type="submit" class="btn-sm" style="background:#dc2626; padding:8px 12px; font-weight:600;" title="Prüft alle STRM-Streams und löscht abgelaufene/tote Beiträge von der Festplatte">🧹 Tote Links bereinigen</button>
+        </form>
         <form method="post" action="/library/cleanup-duplicates" style="display:inline;">
           <button type="submit" class="btn-sm" style="background:#4b5563; padding:8px 12px; font-weight:600;" title="Bereinigt doppelte Folgen, alte Dateinamen und verwaiste Dateien von der Festplatte">🧹 Duplikate bereinigen</button>
         </form>
