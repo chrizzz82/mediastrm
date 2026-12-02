@@ -1769,7 +1769,7 @@ def run_delete_entry_task(entry_id: str):
         progress_state["active"] = False
 
 
-def run_delete_show_task(show_name: str):
+def run_delete_show_task(show_name: str, direct_dir: str = ""):
     progress_state.update({
         "active": True,
         "percent": 15,
@@ -1781,9 +1781,17 @@ def run_delete_show_task(show_name: str):
     try:
         cfg = load_config()
         state = load_state()
+        media_root = Path(cfg.get("media_root", "/media"))
+
         clean_target = re.sub(r"\s*\([^\)]+\)$", "", show_name).strip().lower()
         safe_show = sanitize_filename(show_name).lower()
         clean_safe_show = sanitize_filename(clean_target).lower()
+
+        # Direktes Verzeichnis loeschen, falls uebergeben
+        if direct_dir:
+            p_direct = Path(direct_dir)
+            if p_direct.exists():
+                safe_remove_path(p_direct)
 
         # 1. Passende Eintraege aus state['entries'] loeschen und Dateien entfernen
         removed_entries = 0
@@ -1791,12 +1799,18 @@ def run_delete_show_task(show_name: str):
 
         for eid, entry in list(state.get("entries", {}).items()):
             e_show = re.sub(r"\s*\([^\)]+\)$", "", entry.get("show") or "").strip().lower()
-            if e_show in (clean_target, safe_show, clean_safe_show):
+            e_base = entry.get("base_path", "")
+            e_fp = entry.get("file_path", "")
+
+            # Treffer ueber Sendungsname ODER Pfaduebereinstimmung
+            is_match = (e_show in (clean_target, safe_show, clean_safe_show) or
+                        (direct_dir and direct_dir in e_base) or
+                        (clean_target in e_show or e_show in clean_target))
+
+            if is_match:
                 removed_entries += 1
-                base_str = entry.get("base_path", "")
-                fp_str = entry.get("file_path", "")
-                base = Path(base_str) if base_str else None
-                fp = Path(fp_str) if fp_str else None
+                base = Path(e_base) if e_base else None
+                fp = Path(e_fp) if e_fp else None
 
                 if base:
                     for suffix in (".strm", ".mp4", ".nfo", ".de.srt", ".de.vtt"):
@@ -1815,29 +1829,23 @@ def run_delete_show_task(show_name: str):
         progress_state["percent"] = 50
         time.sleep(0.3)
 
-        # Verzeichnisse aus Eintraegen entfernen
         for sdir in show_dirs_to_clean:
             safe_remove_path(sdir)
 
-        # 2. Festplatte gruendlich nach Ordnern mit diesem Namen durchsuchen
-        media_root = Path(cfg.get("media_root", "/media"))
-
+        # 2. Festplatte vollstaendig und rekursiv nach passenden Ordnern durchsuchen
         if media_root.exists():
-            for p in list(media_root.iterdir()):
+            for p in list(media_root.rglob("*")):
                 if p.is_dir():
-                    if p.name.lower() in (safe_show, clean_safe_show, clean_target):
+                    p_name_lower = p.name.lower()
+                    if p_name_lower in (safe_show, clean_safe_show, clean_target) or (clean_target and clean_target == p_name_lower):
                         safe_remove_path(p)
-                        continue
-                    for sub_dir in list(p.iterdir()):
-                        if sub_dir.is_dir() and sub_dir.name.lower() in (safe_show, clean_safe_show, clean_target):
-                            safe_remove_path(sub_dir)
 
         progress_state["percent"] = 75
 
         # 3. Passende Abonnements entfernen
         for sub_id, sub in list(state.get("subscriptions", {}).items()):
             s_show = re.sub(r"\s*\([^\)]+\)$", "", sub.get("show") or "").strip().lower()
-            if s_show in (clean_target, safe_show, clean_safe_show):
+            if s_show in (clean_target, safe_show, clean_safe_show) or (clean_target and clean_target in s_show):
                 del state["subscriptions"][sub_id]
 
         save_state(state)
@@ -1868,8 +1876,8 @@ def delete_entry(entry_id: str):
 
 
 @app.post("/delete/show")
-def delete_show(show_name: str = Form(...)):
-    threading.Thread(target=run_delete_show_task, args=(show_name,), daemon=True).start()
+def delete_show(show_name: str = Form(...), dir_path: str = Form("")):
+    threading.Thread(target=run_delete_show_task, args=(show_name, dir_path), daemon=True).start()
     return RedirectResponse("/?tab=library", status_code=303)
 
 
@@ -2038,16 +2046,63 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
             else:
                 for (topic, chan), items in grouped.items():
                     norm_topic = clean_display_title(topic, topic)
+                    # Sortiere Items nach Timestamp absteigend (neueste zuerst)
+                    items_sorted = sorted(items, key=lambda x: x.get("timestamp") or 0, reverse=True)
+                    first_item = items_sorted[0] if items_sorted else {}
+                    desc = first_item.get("description", "").strip()
+                    if len(desc) > 280:
+                        desc = desc[:280] + "..."
+
+                    # Neueste Folge Info
+                    latest_title = first_item.get("title", "")
+                    dur_min = int((first_item.get("duration") or 0) / 60)
+                    ts = first_item.get("timestamp") or 0
+                    aired_str = datetime.fromtimestamp(ts).strftime("%d.%m.%Y") if ts else ""
+
+                    meta_parts = []
+                    if aired_str:
+                        meta_parts.append(f"📅 {aired_str}")
+                    if dur_min > 0:
+                        meta_parts.append(f"⏱️ {dur_min} Min.")
+                    if latest_title and latest_title != topic:
+                        meta_parts.append(f"Aktuell: <em>{html.escape(latest_title)}</em>")
+                    meta_line = " &nbsp;|&nbsp; ".join(meta_parts)
+
+                    # Folgen-Vorschau generieren
+                    ep_preview_rows = ""
+                    for itm in items_sorted[:15]:
+                        i_title = itm.get("title") or "Beitrag"
+                        i_dur = f"{int((itm.get('duration') or 0)/60)} Min." if itm.get('duration') else ""
+                        i_ts = datetime.fromtimestamp(itm.get("timestamp")).strftime("%d.%m.%Y") if itm.get("timestamp") else ""
+                        ep_preview_rows += f"""<tr>
+                            <td style="font-size:0.85rem;">{html.escape(i_title)}</td>
+                            <td class="muted" style="font-size:0.8rem;">{i_dur}</td>
+                            <td class="muted" style="font-size:0.8rem;">{i_ts}</td>
+                        </tr>"""
+
+                    preview_html = f"""
+                    <details style="margin-top:8px;">
+                      <summary class="muted" style="cursor:pointer; font-size:0.84rem;">Beiträge in dieser Sendung anzeigen ({len(items_sorted)}) ▾</summary>
+                      <table style="margin-top:6px; width:100%; font-size:0.85rem;">
+                        <thead><tr><th>Titel</th><th>Dauer</th><th>Datum</th></tr></thead>
+                        <tbody>{ep_preview_rows}</tbody>
+                      </table>
+                    </details>
+                    """ if len(items_sorted) > 1 else ""
+
                     search_html += f"""
                     <div class="card" style="margin-bottom:12px;">
                       <div class="card-head">
                         <div>
-                          <strong>{html.escape(norm_topic)}</strong>
+                          <strong style="font-size:1.05rem;">{html.escape(norm_topic)}</strong>
                           <span class="badge">{html.escape(chan)}</span>
-                          <span class="muted" style="margin-left:8px;">{len(items)} Beiträge</span>
+                          <span class="badge ok">{len(items)} Beiträge</span>
                         </div>
                       </div>
-                      <form method="post" action="/import" class="inline-form" style="margin-top:10px;">
+                      {f'<div class="muted" style="font-size:0.85rem; margin-top:4px;">{meta_line}</div>' if meta_line else ''}
+                      {f'<div style="font-size:0.88rem; color:#d1d5db; margin:8px 0; line-height:1.4;">{html.escape(desc)}</div>' if desc else ''}
+                      {preview_html}
+                      <form method="post" action="/import" class="inline-form" style="margin-top:10px;" onsubmit="showInstantProgress('Starte Import...');">
                         <input type="hidden" name="return_tab" value="search">
                         <input type="hidden" name="search_q" value="{html.escape(q)}">
                         <input type="hidden" name="search_channel" value="{html.escape(channel)}">
@@ -2134,6 +2189,15 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
                 </tr>
             '''
 
+        # Ermittle echten Ordnerpfad aus der ersten Folge
+        show_folder_path = ""
+        if eps:
+            first_base = eps[0].get("base_path") or eps[0].get("file_path") or ""
+            if first_base:
+                p_base = Path(first_base)
+                p_par = p_base.parent
+                show_folder_path = str(p_par.parent if p_par.name.startswith("Season ") else p_par)
+
         shows_cards_html += f'''
         <div class="card" style="margin-bottom:12px;">
             <div class="card-head">
@@ -2149,6 +2213,7 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
                     {fetch_all_btn} {download_all_btn}
                     <form method="post" action="/delete/show" style="display:inline;" onsubmit="if(confirm('Möchtest du die gesamte Sendung \'{html.escape(s_title)}\' und ALLE zugehörigen Dateien unwiderruflich von der Festplatte löschen?')){{showInstantProgress('Lösche Sendung und Dateien von Festplatte...'); return true;}} return false;">
                         <input type="hidden" name="show_name" value="{html.escape(s_title)}">
+                        <input type="hidden" name="dir_path" value="{html.escape(show_folder_path)}">
                         <button type="submit" class="btn-danger-sm" style="background:#dc2626; padding:5px 10px; font-weight:600;" title="Löscht die gesamte Sendung, alle Staffeln und Dateien von der Festplatte">🗑️ Sendung & alle Dateien löschen</button>
                     </form>
                 </div>
@@ -2353,37 +2418,7 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
     </div>
   </form>
 
-  <h4 style="margin:18px 0 8px 0;">Eigene Sendungen zum Katalog hinzufügen</h4>
-  <div class="card">
-    <form method="post" action="/catalog/add-custom" class="inline-form" style="margin-bottom:10px;">
-      <input type="text" name="show_title" placeholder="Sendungstitel (z.B. Tatort, heute-show)..." style="min-width:240px;" required>
-      <select name="category">
-        <option value="Nachrichten">📁 Nachrichten & Aktuelles</option>
-        <option value="Regional">📁 Regional- & Lokalnachrichten</option>
-        <option value="Krimis">📁 Krimi & Spannung</option>
-        <option value="Serien">📁 Serien & Drama</option>
-        <option value="Talk & Satire">📁 Talk & Satire</option>
-        <option value="Dokus & Wissen">📁 Dokus & Wissen</option>
-        <option value="Reportagen">📁 Reportagen & Investigativ</option>
-        <option value="Magazine">📁 Magazine & Verbraucher</option>
-        <option value="Kochen & Genuss">📁 Kochen & Genuss</option>
-        <option value="Gesundheit">📁 Gesundheit & Medizin</option>
-        <option value="Reise & Heimat">📁 Reise & Heimat</option>
-        <option value="Kultur">📁 Kultur & Musik</option>
-        <option value="Filme">📁 Spielfilme (Filme)</option>
-        <option value="Kinder">📁 Kinder & Familie</option>
-        <option value="Sport">📁 Sport & Highlights</option>
-      </select>
-      <label class="chk"><input type="checkbox" name="is_movie"> Spielfilm</label>
-      <button type="submit" class="btn">Hinzufügen</button>
-    </form>
-    {f"""
-    <table>
-      <thead><tr><th>Titel</th><th>Zielordner</th><th style="text-align:right;">Aktion</th></tr></thead>
-      <tbody>{custom_shows_rows}</tbody>
-    </table>
-    """ if custom_shows else "<span class='muted'>Keine benutzerdefinierten Sendungen eingetragen.</span>"}
-  </div>
+
   ''' if tab == 'catalog' else ''}
 
   {f'''
