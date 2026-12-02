@@ -777,6 +777,8 @@ def cleanup_all_duplicates():
             for show_dir in cat_dir.iterdir():
                 if show_dir.is_dir():
                     cleanup_show_duplicates(show_dir, show_dir.name)
+    reconcile_state_with_disk()
+    cleanup_inactive_subscriptions(check_mediathek=False)
     load_state()
 
 
@@ -858,8 +860,114 @@ def check_stream_url_alive(url: str, timeout: int = 6) -> bool:
     return True
 
 
+
+def reconcile_state_with_disk():
+    """
+    Entfernt alle Eintraege aus state['entries'], deren .strm oder .mp4 Datei
+    auf der Festplatte nicht mehr existiert (z.B. nach manueller Loeschung).
+    """
+    cfg = load_config()
+    state = load_state()
+    entries = list(state.get("entries", {}).items())
+    changed = False
+
+    for eid, e in entries:
+        fp_str = e.get("file_path", "")
+        bp_str = e.get("base_path", "")
+        fp = Path(fp_str) if fp_str else None
+        bp = Path(bp_str) if bp_str else None
+
+        has_file = False
+        if fp and fp.exists():
+            has_file = True
+        elif bp and (bp.with_suffix(".strm").exists() or bp.with_suffix(".mp4").exists()):
+            has_file = True
+
+        if not has_file:
+            del state["entries"][eid]
+            changed = True
+
+    if changed:
+        save_state(state)
+    return changed
+
+
+def cleanup_inactive_subscriptions(check_mediathek: bool = False) -> int:
+    """
+    Entfernt inaktive/verwaiste Abonnements aus state['subscriptions']:
+    - wenn keine Eintraege in state['entries'] vorhanden sind UND
+    - auf der Festplatte im Medien-Ordner keine Dateien (.strm/.mp4) zu dieser Sendung existieren.
+    - optional: wenn die Mediathek keine Beitraege mehr liefert.
+    """
+    reconcile_state_with_disk()
+    cfg = load_config()
+    media_root = Path(cfg.get("media_root", "/media"))
+    state = load_state()
+    subs = list(state.get("subscriptions", {}).items())
+    entries = list(state.get("entries", {}).values())
+
+    removed = 0
+    for sub_id, sub in subs:
+        show_name = sub.get("show", "").strip()
+        clean_show = re.sub(r"\s*\([^\)]+\)$", "", show_name).strip().lower()
+        safe_show = sanitize_filename(show_name).lower()
+        clean_safe = sanitize_filename(clean_show).lower()
+
+        # 1. Existieren noch Eintraege in state['entries']?
+        matching_entries = [
+            e for e in entries
+            if re.sub(r"\s*\([^\)]+\)$", "", e.get("show") or "").strip().lower() == clean_show
+        ]
+
+        # 2. Existieren auf der Festplatte noch .strm oder .mp4 Dateien fuer diese Show?
+        has_disk_files = False
+        if media_root.exists():
+            # Gezielte Pruefung im Zielverzeichnis
+            cat_dir = media_root / sanitize_filename(sub.get("category", "Serien"))
+            possible_dirs = [
+                cat_dir / sanitize_filename(show_name),
+                cat_dir / sanitize_filename(clean_show),
+                media_root / sanitize_filename(show_name),
+                media_root / sanitize_filename(clean_show)
+            ]
+            for pdir in possible_dirs:
+                if pdir.exists() and pdir.is_dir():
+                    if any(f.suffix.lower() in (".strm", ".mp4") for f in pdir.rglob("*")):
+                        has_disk_files = True
+                        break
+
+            if not has_disk_files:
+                for p in media_root.rglob("*"):
+                    if p.suffix.lower() in (".strm", ".mp4"):
+                        parts_lower = [part.lower() for part in p.parts]
+                        if any(clean_show in part or safe_show in part or clean_safe in part for part in parts_lower):
+                            has_disk_files = True
+                            break
+
+        # Wenn weder Eintraege noch lokale Dateien da sind:
+        if not matching_entries and not has_disk_files:
+            del state["subscriptions"][sub_id]
+            removed += 1
+            continue
+
+        if check_mediathek and not has_disk_files:
+            try:
+                res = query_mediathek(show_name, channel=sub.get("channel", ""), size=5)
+                if not res:
+                    del state["subscriptions"][sub_id]
+                    removed += 1
+            except Exception:
+                pass
+
+    if removed > 0:
+        save_state(state)
+    return removed
+
+
 def run_cleanup_dead_links():
     cancel_requested.clear()
+    reconcile_state_with_disk()
+    cleanup_inactive_subscriptions(check_mediathek=False)
     state = load_state()
     entries = list(state.get("entries", {}).items())
     strm_entries = [e for e in entries if e[1].get("mode") == "strm" and e[1].get("direct_url")]
@@ -910,12 +1018,16 @@ def run_cleanup_dead_links():
                 if not rem:
                     shutil.rmtree(d, ignore_errors=True)
 
-        if changed:
+        removed_subs = cleanup_inactive_subscriptions(check_mediathek=False)
+        if changed or removed_subs:
             save_state(state)
             cfg = load_config()
             trigger_jellyfin_refresh(cfg)
 
-        progress_state["last_msg"] = f"Tote-Links-Bereinigung fertig: {removed_count} abgelaufene Beiträge entfernt."
+        msg_parts = [f"{removed_count} abgelaufene Beiträge entfernt"]
+        if removed_subs:
+            msg_parts.append(f"{removed_subs} inaktive Abos bereinigt")
+        progress_state["last_msg"] = f"Tote-Links-Bereinigung fertig: {', '.join(msg_parts)}."
     except Exception as e:
         progress_state["last_msg"] = f"Fehler bei Link-Prüfung: {e}"
     finally:
@@ -1635,6 +1747,24 @@ def delete_show(show_name: str = Form(...)):
     return RedirectResponse("/?tab=library", status_code=303)
 
 
+@app.post("/subs/cleanup-inactive")
+def route_cleanup_inactive_subs():
+    reconcile_state_with_disk()
+    removed = cleanup_inactive_subscriptions(check_mediathek=False)
+    progress_state["last_msg"] = f"{removed} inaktive Abonnements entfernt."
+    return RedirectResponse("/?tab=library", status_code=303)
+
+
+@app.post("/subs/clear-all")
+def route_clear_all_subs():
+    state = load_state()
+    count = len(state.get("subscriptions", {}))
+    state["subscriptions"] = {}
+    save_state(state)
+    progress_state["last_msg"] = f"Alle {count} Abonnements wurden gekündigt."
+    return RedirectResponse("/?tab=library", status_code=303)
+
+
 @app.post("/sub/delete/{sub_id}")
 def delete_sub(sub_id: str):
     state = load_state()
@@ -1654,6 +1784,10 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
             if cfg.get("base_url") in ("http://localhost:8082", "http://DEINE_OMV_IP:8082", ""):
                 cfg["base_url"] = detected
                 save_config(cfg)
+
+    if tab == "library":
+        reconcile_state_with_disk()
+        cleanup_inactive_subscriptions(check_mediathek=False)
 
     state = load_state()
     entries = list(state.get("entries", {}).values())
@@ -1880,18 +2014,29 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
         </div>
         '''
 
+    def get_sub_status(s_item):
+        clean_s = re.sub(r"\s*\([^\)]+\)$", "", s_item.get("show") or "").strip().lower()
+        prov_key = (s_item.get("provider") or "mediathek").lower()
+        k = f"{prov_key}_{clean_s}"
+        show_obj = shows_map.get(k)
+        ep_c = len(show_obj["episodes"]) if show_obj else 0
+        if ep_c > 0:
+            return f'<span class="badge ok">{ep_c} Folgen</span>'
+        return '<span class="badge" style="background:#7f1d1d; color:#fca5a5;">Inaktiv (0 Folgen)</span>'
+
     sub_rows = "".join(
         f'''<tr>
             <td><strong>{html.escape(s['show'])}</strong> ({html.escape(s.get('channel',''))})</td>
             <td><span class="cat-pill">{html.escape(s.get('category','Serien'))}</span></td>
+            <td>{get_sub_status(s)}</td>
             <td>{html.escape(s.get('mode','strm').upper())}</td>
             <td style="text-align:right;">
                 <form method="post" action="/sub/delete/{s['id']}" style="display:inline;">
-                    <button type="submit" class="btn-danger-sm">Abo kündigen</button>
+                    <button type="submit" class="btn-danger-sm">Kündigen</button>
                 </form>
                 <form method="post" action="/show/download-all" style="display:inline; margin-left:6px;">
                     <input type="hidden" name="show_name" value="{html.escape(s['show'])}">
-                    <button type="submit" class="btn-sm" style="background:#2563eb;">Alle Folgen als MP4 laden</button>
+                    <button type="submit" class="btn-sm" style="background:#2563eb;">Alle als MP4 laden</button>
                 </form>
             </td>
         </tr>'''
@@ -2076,14 +2221,24 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
     </div>
   </div>
 
-  <h4 style="margin:16px 0 8px 0;">Aktive Abonnements (Auto-Download neuer Folgen)</h4>
+  <div style="display:flex; justify-content:space-between; align-items:center; margin:16px 0 8px 0; flex-wrap:wrap; gap:8px;">
+    <h4 style="margin:0;">Aktive Abonnements ({len(subs)})</h4>
+    <div style="display:flex; gap:6px;">
+      <form method="post" action="/subs/cleanup-inactive" style="display:inline;">
+        <button type="submit" class="btn-sm" style="background:#b91c1c; padding:4px 8px; font-weight:600;" title="Prüft die Festplatte und entfernt automatisch alle verwaisten Abos ohne lokale Dateien">🧹 Inaktive Abos bereinigen</button>
+      </form>
+      <form method="post" action="/subs/clear-all" style="display:inline;" onsubmit="return confirm('Möchtest du wirklich ALLE aktiven Abonnements kündigen?');">
+        <button type="submit" class="btn-sm" style="background:#4b5563; padding:4px 8px;">❌ Alle kündigen</button>
+      </form>
+    </div>
+  </div>
   <div class="card" style="margin-bottom:18px;">
     {f"""
     <table>
-      <thead><tr><th>Titel</th><th>Zielordner</th><th>Modus</th><th style="text-align:right;">Aktion</th></tr></thead>
+      <thead><tr><th>Titel</th><th>Zielordner</th><th>Status</th><th>Modus</th><th style="text-align:right;">Aktion</th></tr></thead>
       <tbody>{sub_rows}</tbody>
     </table>
-    """ if subs else "<span class='muted'>Keine aktiven Abonnements.</span>"}
+    """ if subs else "<span class='muted'>Keine aktiven Abonnements vorhanden.</span>"}
   </div>
 
   <h4 style="margin:16px 0 8px 0;">Alle Medienordner ({len(sorted_shows)})</h4>
