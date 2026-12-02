@@ -1557,7 +1557,10 @@ def play_proxy(entry_id: str):
 
 @app.get("/api/progress")
 def get_progress():
-    return JSONResponse(progress_state)
+    data = dict(progress_state)
+    if not progress_state.get("active") and progress_state.get("last_msg"):
+        progress_state["last_msg"] = ""
+    return JSONResponse(data)
 
 
 @app.post("/api/cancel")
@@ -2252,7 +2255,21 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
   table {{ width: 100%; border-collapse: collapse; background: #14171e; border-radius: 6px; overflow: hidden; }}
   th, td {{ padding: 8px 10px; border-bottom: 1px solid #222630; text-align: left; font-size: 0.88rem; }}
   th {{ background: #1a1e27; font-size: 0.78rem; text-transform: uppercase; color: #9ca3af; }}
-  .progress-wrap {{ display: none; background: #14171e; border: 1px solid #2563eb; padding: 10px; border-radius: 6px; margin-bottom: 14px; font-size: 0.88rem; }}
+  .progress-wrap {{
+    display: none;
+    position: fixed;
+    top: 14px;
+    right: 18px;
+    width: 380px;
+    max-width: calc(100vw - 36px);
+    z-index: 10000;
+    background: #14171e;
+    border: 1px solid #3b82f6;
+    box-shadow: 0 10px 25px rgba(0,0,0,0.7);
+    padding: 10px 14px;
+    border-radius: 8px;
+    font-size: 0.88rem;
+  }}
   .bar-bg {{ background: #222630; height: 8px; border-radius: 4px; overflow: hidden; margin-top: 6px; }}
   .bar-fill {{ background: #2563eb; height: 100%; width: 0%; transition: width 0.3s; }}
   .form-grid {{ display: grid; gap: 10px; max-width: 550px; }}
@@ -2277,11 +2294,14 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
   </div>
 
   <div id="progressBox" class="progress-wrap">
-    <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
-      <div id="progressText">Verarbeite...</div>
-      <form id="cancelForm" method="post" action="/api/cancel?tab={tab}" style="margin:0;">
-        <button type="submit" class="btn-danger-sm" style="padding:4px 10px; font-weight:600;">Abbrechen</button>
-      </form>
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+      <div id="progressText" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:250px;">Verarbeite...</div>
+      <div style="display:flex; align-items:center; gap:6px;">
+        <form id="cancelForm" method="post" action="/api/cancel?tab={tab}" style="margin:0;">
+          <button type="submit" class="btn-danger-sm" style="padding:2px 8px; font-weight:600; font-size:0.75rem;">Abbrechen</button>
+        </form>
+        <button type="button" onclick="document.getElementById('progressBox').style.display='none'" class="btn-sm" style="padding:2px 6px; font-size:0.75rem; background:#374151;" title="Schließen">✕</button>
+      </div>
     </div>
     <div class="bar-bg"><div id="progressFill" class="bar-fill"></div></div>
   </div>
@@ -2495,37 +2515,44 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
       if (box) {{
         box.style.display = 'block';
         document.getElementById('progressText').innerText = msg || 'Verarbeite...';
-        document.getElementById('progressFill').style.width = '40%';
+        document.getElementById('progressFill').style.width = '35%';
       }}
     }}
 
-    let lastFinishedMsg = '';
+    let hideTimeout = null;
     async function checkProgress() {{
       try {{
         const res = await fetch('/api/progress');
         const data = await res.json();
         const box = document.getElementById('progressBox');
+        if (!box) return;
+
         if (data.active) {{
+          if (hideTimeout) {{ clearTimeout(hideTimeout); hideTimeout = null; }}
           box.style.display = 'block';
           document.getElementById('progressText').innerText = data.current ? data.current : 'Verarbeite...';
-          document.getElementById('progressFill').style.width = data.percent + '%';
+          document.getElementById('progressFill').style.width = (data.percent || 0) + '%';
         }} else {{
-          if (data.last_msg && data.last_msg !== lastFinishedMsg) {{
+          if (data.last_msg) {{
             box.style.display = 'block';
             document.getElementById('progressFill').style.width = '100%';
-            document.getElementById('progressText').innerHTML = '<span style="color:#86efac; font-weight:600;">✓ ' + data.last_msg + '</span>';
-            lastFinishedMsg = data.last_msg;
-            setTimeout(() => {{
-              box.style.display = 'none';
-              window.location.reload();
-            }}, 3000);
-          }} else if (!data.last_msg && box.style.display === 'block') {{
+            const isErr = data.last_msg.toLowerCase().includes('fehler') || data.last_msg.toLowerCase().includes('error');
+            const color = isErr ? '#f87171' : '#86efac';
+            const icon = isErr ? '✗ ' : '✓ ';
+            document.getElementById('progressText').innerHTML = '<span style="color:' + color + '; font-weight:600;">' + icon + data.last_msg + '</span>';
+            if (!hideTimeout) {{
+              hideTimeout = setTimeout(() => {{
+                box.style.display = 'none';
+                hideTimeout = null;
+              }}, 3500);
+            }}
+          }} else if (!hideTimeout && box.style.display === 'block') {{
             box.style.display = 'none';
           }}
         }}
       }} catch (e) {{}}
     }}
-    setInterval(checkProgress, 800);
+    setInterval(checkProgress, 1200);
 
     async function testJellyfin() {{
       const el = document.getElementById('jfResult');
