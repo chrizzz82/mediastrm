@@ -1518,41 +1518,93 @@ def download_file_stream_with_cb(url: str, dest: Path, title: str = "", callback
     temp_dest = dest.with_suffix(".part")
     temp_dest.parent.mkdir(parents=True, exist_ok=True)
 
-    headers = {"User-Agent": USER_AGENT}
+    # 1. Spezialbehandlung fuer HLS-Playlists (.m3u8)
+    if ".m3u8" in url.lower():
+        try:
+            cmd = [
+                "ffmpeg", "-y",
+                "-headers", f"User-Agent: {USER_AGENT}\r\n",
+                "-i", url,
+                "-c", "copy",
+                "-bsf:a", "aac_adtstoasc",
+                str(dest)
+            ]
+            res = run_tracked_cmd(cmd, timeout=7200)
+            if res.returncode == 0 and dest.exists() and dest.stat().st_size > 10000:
+                if callback:
+                    mb = dest.stat().st_size / (1024 * 1024)
+                    callback(100, mb, mb)
+                return True
+        except Exception as ffmpeg_err:
+            print(f"[FFmpeg M3U8 Error] {ffmpeg_err}")
+        return False
+
+    # 2. Direkter MP4-Stream mit HTTP-Range Resume Support
+    browser_headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Accept": "*/*"
+    }
+
     existing_bytes = 0
     if temp_dest.exists():
         existing_bytes = temp_dest.stat().st_size
-        if existing_bytes > 0:
-            headers["Range"] = f"bytes={existing_bytes}-"
+
+    resp = None
+    mode_write = "wb"
+
+    # Versuche Resume, falls bereits Bytes vorhanden sind
+    if existing_bytes > 0:
+        try:
+            range_headers = dict(browser_headers)
+            range_headers["Range"] = f"bytes={existing_bytes}-"
+            test_resp = requests.get(url, headers=range_headers, stream=True, timeout=25)
+            if test_resp.status_code == 206:
+                resp = test_resp
+                mode_write = "ab"
+            else:
+                existing_bytes = 0
+                resp = test_resp
+                mode_write = "wb"
+        except Exception:
+            existing_bytes = 0
+            temp_dest.unlink(missing_ok=True)
+
+    if resp is None:
+        try:
+            resp = requests.get(url, headers=browser_headers, stream=True, timeout=30)
+            existing_bytes = 0
+            mode_write = "wb"
+        except Exception as e:
+            print(f"[Download Connect Error] {title} ({url}): {e}")
+            return False
 
     try:
-        resp = requests.get(url, headers=headers, stream=True, timeout=30)
-        mode_write = "ab" if resp.status_code == 206 else "wb"
-        if resp.status_code != 206:
-            existing_bytes = 0
-
         resp.raise_for_status()
         content_len = int(resp.headers.get("content-length", 0))
         total_size = existing_bytes + content_len if content_len > 0 else 0
         downloaded = existing_bytes
 
         with open(temp_dest, mode_write) as f:
-            for chunk in resp.iter_content(chunk_size=1024 * 1024):
+            for chunk in resp.iter_content(chunk_size=512 * 1024):
                 if cancel_requested.is_set():
                     return False
                 if chunk:
                     f.write(chunk)
                     downloaded += len(chunk)
-                    if total_size > 0 and callback:
-                        pct = min(99, int((downloaded / total_size) * 100))
-                        callback(pct, downloaded / (1024 * 1024), total_size / (1024 * 1024))
+                    if callback:
+                        if total_size > 0:
+                            pct = min(99, int((downloaded / total_size) * 100))
+                            callback(pct, downloaded / (1024 * 1024), total_size / (1024 * 1024))
+                        else:
+                            callback(50, downloaded / (1024 * 1024), 0.0)
 
         if temp_dest.exists() and temp_dest.stat().st_size > 10000:
             if dest.exists():
                 dest.unlink(missing_ok=True)
             temp_dest.rename(dest)
-            if callback and total_size > 0:
-                callback(100, total_size / (1024 * 1024), total_size / (1024 * 1024))
+            if callback:
+                mb = dest.stat().st_size / (1024 * 1024)
+                callback(100, mb, mb)
             return True
         return False
     except Exception as e:
@@ -1806,6 +1858,7 @@ def get_progress():
 
 @app.post("/api/upgrade/{entry_id}")
 def api_upgrade_single(entry_id: str):
+    cancel_requested.clear()
     state = load_state()
     entry = state["entries"].get(entry_id)
     if not entry:
@@ -2600,7 +2653,7 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
             ep_rows += f'''
                 <tr id="ep-row-{ep['id']}">
                     <td style="width:24px; text-align:center;">
-                        <input type="checkbox" class="ep-batch-cb ep-cb-{sanitize_filename(s_title)}" value="{ep['id']}" onchange="updateEpBatchToolbar(\'{sanitize_filename(s_title)}\')" style="cursor:pointer; transform:scale(1.1);">
+                        <input type="checkbox" class="ep-batch-cb" value="{ep['id']}" onchange="onEpisodeCheckChange(this)" style="cursor:pointer; transform:scale(1.15);">
                     </td>
                     <td style="font-size:0.9rem;">{html.escape(ep.get('title') or 'Unbenannt')}</td>
                     <td>{ep_mode}</td>
@@ -2644,13 +2697,13 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
                     </form>
                 </div>
             </div>
-            <details style="margin-top:8px;" id="details-{sanitize_filename(s_title)}">
+            <details style="margin-top:8px;" class="show-ep-details">
                 <summary class="muted" style="cursor:pointer; font-size:0.85rem; font-weight:500;">Folgen anzeigen ({len(eps)}) ▾</summary>
                 <div style="display:flex; justify-content:space-between; align-items:center; margin:8px 0 4px 0; background:#161922; padding:6px 10px; border-radius:5px;">
                     <label class="chk" style="font-size:0.82rem; cursor:pointer;">
-                        <input type="checkbox" onchange="toggleSelectAllEpisodes(\'{sanitize_filename(s_title)}\', this)"> Alle Folgen auswählen
+                        <input type="checkbox" class="select-all-eps-cb" onchange="toggleSelectAllEpisodes(this)"> Alle Folgen auswählen
                     </label>
-                    <button type="button" id="epBatchDeleteBtn-{sanitize_filename(s_title)}" class="btn-danger-sm" style="display:none; font-weight:600; padding:4px 10px;" onclick="batchDeleteSelectedEpisodes(\'{sanitize_filename(s_title)}\')">🗑️ Ausgewählte Folgen löschen</button>
+                    <button type="button" class="btn-danger-sm ep-batch-delete-btn" style="display:none; font-weight:600; padding:4px 10px;" onclick="batchDeleteSelectedEpisodes(this)">🗑️ Ausgewählte Folgen löschen</button>
                 </div>
                 <table style="margin-top:4px; width:100%;">
                     <thead>
@@ -2961,6 +3014,12 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
   <div id="mediaCardsContainer">
     {shows_cards_html if shows_cards_html else "<div class='card muted'>Noch keine Medien vorhanden. Starte einen Abgleich im Reiter ÖRR Mediathek!</div>"}
   </div>
+
+  <div id="stickyBatchBar" style="display:none; position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:#1e2430; border:1px solid #3b82f6; box-shadow:0 8px 24px rgba(0,0,0,0.8); padding:10px 20px; border-radius:30px; z-index:9999; align-items:center; gap:16px;">
+    <span id="stickyBatchText" style="font-size:0.9rem; font-weight:600; color:#fff;">0 Medienordner ausgewählt</span>
+    <button type="button" class="btn-danger-sm" style="background:#dc2626; padding:6px 16px; font-weight:600; border-radius:20px;" onclick="batchDeleteSelectedShows()">🗑️ Ausgewählte löschen</button>
+    <button type="button" onclick="cancelBatchSelection()" style="background:none; border:none; color:#9ca3af; cursor:pointer; font-size:0.85rem;">Abbrechen</button>
+  </div>
   ''' if tab == 'library' else ''}
 
   {f'''
@@ -3185,10 +3244,12 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
       }} catch (e) {{}}
     }}
 
-    // --- EPISODEN-BATCH-LOESCHEN ---
-    function updateEpBatchToolbar(showSlug) {{
-      const cbs = document.querySelectorAll('.ep-cb-' + showSlug + ':checked');
-      const btn = document.getElementById('epBatchDeleteBtn-' + showSlug);
+    // --- EPISODEN-BATCH-LOESCHEN (DOM-BASIERT, ROBUST GEGEN LEERZEICHEN) ---
+    function onEpisodeCheckChange(checkbox) {{
+      const details = checkbox.closest('details');
+      if (!details) return;
+      const cbs = details.querySelectorAll('.ep-batch-cb:checked');
+      const btn = details.querySelector('.ep-batch-delete-btn');
       if (btn) {{
         if (cbs.length > 0) {{
           btn.style.display = 'inline-block';
@@ -3199,14 +3260,27 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
       }}
     }}
 
-    function toggleSelectAllEpisodes(showSlug, masterCb) {{
-      const cbs = document.querySelectorAll('.ep-cb-' + showSlug);
+    function toggleSelectAllEpisodes(masterCb) {{
+      const details = masterCb.closest('details');
+      if (!details) return;
+      const cbs = details.querySelectorAll('.ep-batch-cb');
       cbs.forEach(cb => {{ cb.checked = masterCb.checked; }});
-      updateEpBatchToolbar(showSlug);
+      const checkedCount = details.querySelectorAll('.ep-batch-cb:checked').length;
+      const btn = details.querySelector('.ep-batch-delete-btn');
+      if (btn) {{
+        if (checkedCount > 0) {{
+          btn.style.display = 'inline-block';
+          btn.innerText = '🗑️ Ausgewählte (' + checkedCount + ') löschen';
+        }} else {{
+          btn.style.display = 'none';
+        }}
+      }}
     }}
 
-    async function batchDeleteSelectedEpisodes(showSlug) {{
-      const cbs = Array.from(document.querySelectorAll('.ep-cb-' + showSlug + ':checked'));
+    async function batchDeleteSelectedEpisodes(btn) {{
+      const details = btn.closest('details');
+      if (!details) return;
+      const cbs = Array.from(details.querySelectorAll('.ep-batch-cb:checked'));
       if (cbs.length === 0) return;
       if (!confirm('Möchtest du wirklich alle ' + cbs.length + ' ausgewählten Folgen von der Festplatte löschen?')) return;
 
@@ -3224,7 +3298,22 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
             const row = document.getElementById('ep-row-' + eid);
             if (row) row.remove();
           }});
-          updateEpBatchToolbar(showSlug);
+          btn.style.display = 'none';
+          const masterCb = details.querySelector('.select-all-eps-cb');
+          if (masterCb) masterCb.checked = false;
+
+          const card = details.closest('.card');
+          if (card) {{
+            const remaining = details.querySelectorAll('tbody tr').length;
+            const badge = card.querySelector('.ep-count-badge');
+            if (badge) badge.innerText = remaining;
+            const sum = details.querySelector('summary');
+            if (sum) sum.innerText = 'Folgen anzeigen (' + remaining + ') ▾';
+            if (remaining === 0) {{
+              card.remove();
+              updateVisibleCount();
+            }}
+          }}
         }} else {{
           alert('Fehler: ' + d.msg);
         }}
@@ -3324,14 +3413,29 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
     function updateBatchToolbar() {{
       const cbs = document.querySelectorAll(".show-batch-cb:checked");
       const btn = document.getElementById("batchDeleteBtn");
-      if (btn) {{
-        if (cbs.length > 0) {{
+      const sticky = document.getElementById("stickyBatchBar");
+      const stickyTxt = document.getElementById("stickyBatchText");
+
+      if (cbs.length > 0) {{
+        if (btn) {{
           btn.style.display = "inline-block";
           btn.innerText = "🗑️ Ausgewählte (" + cbs.length + ") löschen";
-        }} else {{
-          btn.style.display = "none";
         }}
+        if (sticky) {{
+          sticky.style.display = "flex";
+          if (stickyTxt) stickyTxt.innerText = cbs.length + " Medienordner ausgewählt";
+        }}
+      }} else {{
+        if (btn) btn.style.display = "none";
+        if (sticky) sticky.style.display = "none";
       }}
+    }}
+
+    function cancelBatchSelection() {{
+      document.querySelectorAll(".show-batch-cb").forEach(cb => {{ cb.checked = false; }});
+      const masterCb = document.getElementById("selectAllShowsCb");
+      if (masterCb) masterCb.checked = false;
+      updateBatchToolbar();
     }}
 
     function toggleSelectAllShows(masterCb) {{
