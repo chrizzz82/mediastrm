@@ -2690,11 +2690,7 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
                 </div>
                 <div style="display:flex; align-items:center; gap:4px; flex-wrap:wrap;">
                     {fetch_all_btn} {download_all_btn} {export_show_btn}
-                    <form method="post" action="/delete/show" style="display:inline;" onsubmit="if(confirm('Möchtest du die gesamte Sendung \'{html.escape(s_title)}\' und ALLE zugehörigen Dateien unwiderruflich von der Festplatte löschen?')){{showInstantProgress('Lösche Sendung und Dateien von Festplatte...'); return true;}} return false;">
-                        <input type="hidden" name="show_name" value="{html.escape(s_title)}">
-                        <input type="hidden" name="dir_path" value="{html.escape(show_folder_path)}">
-                        <button type="submit" class="btn-danger-sm" style="background:#dc2626; padding:5px 10px; font-weight:600;" title="Löscht die gesamte Sendung, alle Staffeln und Dateien von der Festplatte">🗑️ Sendung & alle Dateien löschen</button>
-                    </form>
+                    <button type="button" class="btn-danger-sm" style="background:#dc2626; padding:5px 10px; font-weight:600;" onclick="deleteSingleShow(event, \'{html.escape(s_title, quote=True)}\', \'{html.escape(show_folder_path, quote=True)}\')" title="Löscht die gesamte Sendung, alle Staffeln und Dateien von der Festplatte">🗑️ Sendung & alle Dateien löschen</button>
                 </div>
             </div>
             <details style="margin-top:8px;" class="show-ep-details">
@@ -3158,11 +3154,11 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
             const statusColor = isFin ? '#86efac' : (isFail ? '#f87171' : '#38bdf8');
             if (!isFin && !isFail) activeCount++;
 
-            const retryBtn = isFail ? ('<button type="button" class="btn-sm" style="background:#2563eb; padding:2px 6px; font-size:0.7rem; margin-left:6px;" onclick="retryDownload(\'' + dl.id + '\', \'' + (dl.title || '').replace(/'/g, "") + '\')">🔄 Wiederholen</button>') : '';
+            const retryBtn = isFail ? ('<button type="button" class="btn-sm" style="background:#2563eb; padding:2px 6px; font-size:0.7rem; margin-left:6px;" data-id="' + dl.id + '" data-title="' + encodeURIComponent(dl.title || '') + '" onclick="retryDownloadFromBtn(this)">🔄 Wiederholen</button>') : '';
 
             qHtml += '<div style="margin-bottom:8px; background:#1e2430; padding:6px; border-radius:4px;">' +
               '<div style="display:flex; justify-content:space-between; align-items:center;">' +
-                '<span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:190px; color:' + statusColor + ';">' + statusIcon + ' ' + dl.title + '</span>' +
+                '<span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:190px; color:' + statusColor + ';">' + statusIcon + ' ' + (dl.title || '') + '</span>' +
                 '<span><strong style="color:' + statusColor + ';">' + dl.percent + '%</strong>' + retryBtn + '</span>' +
               '</div>' +
               '<div style="background:#111827; height:5px; border-radius:2px; margin-top:4px;">' +
@@ -3233,6 +3229,45 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
     async function retryDownload(entryId, title) {{
       window.progressBoxDismissed = false;
       triggerSingleDownload(entryId, title);
+    }}
+
+    function retryDownloadFromBtn(btn) {{
+      const entryId = btn.getAttribute('data-id');
+      const title = decodeURIComponent(btn.getAttribute('data-title') || '');
+      retryDownload(entryId, title);
+    }}
+
+    async function deleteSingleShow(event, showName, dirPath) {{
+      event.preventDefault();
+      event.stopPropagation();
+      if (!confirm('Möchtest du die gesamte Sendung "' + showName + '" und ALLE zugehörigen Dateien unwiderruflich von der Festplatte löschen?')) return;
+      const btn = event.target;
+      const card = btn.closest('.card');
+      btn.disabled = true;
+      btn.innerText = 'Lösche...';
+      showInstantProgress('Lösche Sendung: ' + showName + '...');
+
+      try {{
+        const res = await fetch('/api/delete-shows/batch', {{
+          method: 'POST',
+          headers: {{'Content-Type': 'application/json'}},
+          body: JSON.stringify({{shows: [showName]}})
+        }});
+        const d = await res.json();
+        if (d.ok) {{
+          if (card) card.remove();
+          updateVisibleCount();
+          showInstantProgress('Sendung ' + showName + ' gelöscht.');
+        }} else {{
+          alert('Fehler: ' + d.msg);
+          btn.disabled = false;
+          btn.innerText = '🗑️ Sendung & alle Dateien löschen';
+        }}
+      }} catch (err) {{
+        alert('Fehler beim Löschen: ' + err);
+        btn.disabled = false;
+        btn.innerText = '🗑️ Sendung & alle Dateien löschen';
+      }}
     }}
 
     async function clearDownloadsQueue() {{
