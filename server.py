@@ -348,6 +348,7 @@ DEFAULT_CONFIG = {
     "jellyfin_api_key": os.environ.get("JELLYFIN_API_KEY", ""),
     "plex_url": os.environ.get("PLEX_URL", "http://localhost:32400"),
     "plex_token": os.environ.get("PLEX_TOKEN", ""),
+    "export_root": os.environ.get("EXPORT_ROOT", ""),
     "default_mode": "strm",
     "catalog_mode": "strm",
     "use_proxy_in_strm": False,
@@ -440,6 +441,8 @@ def load_config() -> dict:
         cfg["plex_url"] = os.environ.get("PLEX_URL")
     if os.environ.get("PLEX_TOKEN"):
         cfg["plex_token"] = os.environ.get("PLEX_TOKEN")
+    if os.environ.get("EXPORT_ROOT"):
+        cfg["export_root"] = os.environ.get("EXPORT_ROOT")
     return cfg
 
 
@@ -694,10 +697,12 @@ def write_movie_nfo(
     nfo_path.write_text(xml, encoding="utf-8")
 
 
-def download_file_stream(url: str, dest: Path) -> bool:
+def download_file_stream(url: str, dest: Path, title: str = "") -> bool:
     try:
         with requests.get(url, headers={"User-Agent": USER_AGENT}, stream=True, timeout=30) as r:
             r.raise_for_status()
+            total_size = int(r.headers.get("content-length", 0))
+            downloaded = 0
             with open(dest, "wb") as f:
                 for chunk in r.iter_content(chunk_size=1024 * 1024):
                     if cancel_requested.is_set():
@@ -705,6 +710,14 @@ def download_file_stream(url: str, dest: Path) -> bool:
                         return False
                     if chunk:
                         f.write(chunk)
+                        downloaded += len(chunk)
+                        if total_size > 0:
+                            pct = min(99, int((downloaded / total_size) * 100))
+                            mb_done = downloaded / (1024 * 1024)
+                            mb_total = total_size / (1024 * 1024)
+                            disp_title = (title[:32] + "...") if len(title) > 35 else title
+                            progress_state["current"] = f"Lade {disp_title}: {mb_done:.1f}/{mb_total:.1f} MB ({pct}%)"
+                            progress_state["percent"] = pct
         return True
     except Exception as e:
         print(f"[Download Stream Error] {url}: {e}")
@@ -1348,14 +1361,26 @@ def download_single_entry_mp4(entry: dict) -> bool:
             base.with_suffix(".strm").unlink(missing_ok=True)
             return True
 
+        progress_state.update({
+            "active": True,
+            "percent": 5,
+            "current": f"Starte Download: {entry.get('title')}",
+            "last_msg": ""
+        })
+
         ok = False
         if entry.get("direct_url"):
-            ok = download_file_stream(entry["direct_url"], mp4_file)
+            ok = download_file_stream(entry["direct_url"], mp4_file, title=entry.get("title", ""))
         if ok:
             base.with_suffix(".strm").unlink(missing_ok=True)
+            progress_state["percent"] = 100
+            progress_state["last_msg"] = f"Download fertig: {entry.get('title')}"
             return True
     except Exception as e:
         print(f"[Download Error] {entry.get('title')}: {e}")
+        progress_state["last_msg"] = f"Download-Fehler: {e}"
+    finally:
+        progress_state["active"] = False
     return False
 
 
@@ -1911,6 +1936,47 @@ def run_delete_show_task(show_name: str, direct_dir: str = ""):
         progress_state["active"] = False
 
 
+def run_delete_batch_shows_task(show_names: List[str]):
+    progress_state.update({
+        "active": True,
+        "percent": 10,
+        "done": 0,
+        "total": len(show_names),
+        "current": f"Lösche {len(show_names)} Sendungen...",
+        "last_msg": ""
+    })
+    deleted_count = 0
+    try:
+        for idx, s_name in enumerate(show_names, start=1):
+            if cancel_requested.is_set():
+                break
+            progress_state["current"] = f"Lösche ({idx}/{len(show_names)}): {s_name}"
+            progress_state["done"] = idx
+            progress_state["percent"] = int((idx / len(show_names)) * 100)
+            run_delete_show_task(s_name)
+            deleted_count += 1
+        progress_state["last_msg"] = f"{deleted_count} Sendungen erfolgreich gelöscht."
+    except Exception as e:
+        progress_state["last_msg"] = f"Fehler beim Sammellöschen: {e}"
+    finally:
+        progress_state["active"] = False
+
+
+def export_file_hardlink(src: Path, dst: Path) -> dict:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.exists():
+        return {"ok": True, "msg": f"Bereits im Export-Ordner vorhanden: {dst.name}"}
+    try:
+        os.link(src, dst)
+        return {"ok": True, "msg": f"Hardlink erstellt: {dst.name} (0 MB zusätzlicher Speicher)"}
+    except OSError as e:
+        # Cross-device link fallback (EXDEV) -> Symlink
+        try:
+            os.symlink(src, dst)
+            return {"ok": True, "msg": f"Symlink erstellt (verschiedene Partitionen): {dst.name}"}
+        except Exception as sym_err:
+            return {"ok": False, "msg": f"Export fehlgeschlagen: {e} / {sym_err}"}
+
 def run_delete_sub_with_files_task(sub_id: str):
     state = load_state()
     sub = state.get("subscriptions", {}).get(sub_id)
@@ -1919,6 +1985,85 @@ def run_delete_sub_with_files_task(sub_id: str):
         run_delete_show_task(show_name)
     else:
         progress_state["last_msg"] = "Abonnement nicht gefunden."
+
+@app.post("/api/delete-entry/{entry_id}")
+def api_delete_entry(entry_id: str):
+    run_delete_entry_task(entry_id)
+    return {"ok": True, "entry_id": entry_id}
+
+
+@app.post("/api/delete-shows/batch")
+def api_delete_shows_batch(payload: dict):
+    show_names = payload.get("shows", [])
+    if not show_names:
+        return {"ok": False, "msg": "Keine Sendungen ausgewählt."}
+    threading.Thread(target=run_delete_batch_shows_task, args=(show_names,), daemon=True).start()
+    return {"ok": True, "msg": f"Löschung von {len(show_names)} Sendungen gestartet."}
+
+
+@app.post("/api/export-hardlink")
+def api_export_hardlink(payload: dict):
+    entry_id = payload.get("entry_id")
+    show_name = payload.get("show_name")
+    cfg = load_config()
+    media_root = Path(cfg.get("media_root", "/media"))
+    export_root = Path(cfg.get("export_root", "") or (media_root / "Export"))
+
+    state = load_state()
+    entries = state.get("entries", {})
+
+    if entry_id and entry_id in entries:
+        e = entries[entry_id]
+        fp_str = e.get("file_path") or (str(Path(e["base_path"]).with_suffix(".mp4")) if e.get("base_path") else "")
+        if fp_str and Path(fp_str).exists():
+            src = Path(fp_str)
+            cat = sanitize_filename(e.get("category", "Filme"))
+            dst = export_root / cat / src.name
+            res = export_file_hardlink(src, dst)
+            return res
+        return {"ok": False, "msg": "MP4-Datei nicht auf Festplatte gefunden."}
+
+    elif show_name:
+        clean_target = re.sub(r"\s*\([^\)]+\)$", "", show_name).strip().lower()
+        count = 0
+        for e in entries.values():
+            e_show = re.sub(r"\s*\([^\)]+\)$", "", e.get("show") or "").strip().lower()
+            if e_show == clean_target and e.get("mode") == "mp4":
+                fp_str = e.get("file_path") or (str(Path(e["base_path"]).with_suffix(".mp4")) if e.get("base_path") else "")
+                if fp_str and Path(fp_str).exists():
+                    src = Path(fp_str)
+                    cat = sanitize_filename(e.get("category", "Serien"))
+                    s_dir = sanitize_filename(show_name)
+                    dst = export_root / cat / s_dir / src.name
+                    res = export_file_hardlink(src, dst)
+                    if res["ok"]:
+                        count += 1
+        if count > 0:
+            return {"ok": True, "msg": f"{count} Folgen von '{show_name}' per Hardlink nach {export_root.name} exportiert."}
+        return {"ok": False, "msg": "Keine heruntergeladenen MP4-Dateien für diese Sendung gefunden."}
+
+    return {"ok": False, "msg": "Ungültige Anfrage."}
+
+
+@app.post("/api/search-history/remove")
+def api_search_history_remove(payload: dict):
+    term = (payload.get("term") or "").strip()
+    if term:
+        st = load_state()
+        hist = st.get("search_history", [])
+        if term in hist:
+            hist.remove(term)
+            st["search_history"] = hist
+            save_state(st)
+    return {"ok": True}
+
+
+@app.post("/api/search-history/clear")
+def api_search_history_clear():
+    st = load_state()
+    st["search_history"] = []
+    save_state(st)
+    return {"ok": True}
 
 @app.post("/delete/{entry_id}")
 def delete_entry(entry_id: str):
@@ -2085,6 +2230,14 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
     # --- TAB: SEARCH ---
     search_html = ""
     if tab == "search" and q.strip():
+        # Suchbegriff in Historie merken
+        clean_q = q.strip()
+        hist = state.get("search_history", [])
+        if clean_q in hist:
+            hist.remove(clean_q)
+        hist.insert(0, clean_q)
+        state["search_history"] = hist[:12]
+        save_state(state)
         try:
             raw = query_mediathek(q.strip(), channel=channel.strip(), size=100)
             grouped: Dict[tuple, List[dict]] = {}
@@ -2224,19 +2377,19 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
 
         ep_rows = ""
         for ep in eps:
-            ep_mode = '<span class="badge ok">MP4</span>' if ep.get("mode") == "mp4" else '<span class="badge">STRM</span>'
-            up_btn = f'''<form method="post" action="/upgrade/{ep['id']}" style="display:inline;">
+            is_mp4 = (ep.get("mode") == "mp4")
+            ep_mode = '<span class="badge ok">MP4</span>' if is_mp4 else '<span class="badge">STRM</span>'
+            up_btn = f'''<form method="post" action="/upgrade/{ep['id']}" style="display:inline;" onsubmit="showInstantProgress(\'Starte MP4-Download...\');">
                         <button type="submit" class="btn-sm">Als MP4 laden</button>
-                    </form>''' if ep.get("mode") == "strm" else ""
-            del_btn = f'''<form method="post" action="/delete/{ep['id']}" style="display:inline;" onsubmit="if(confirm('Diese Folge wirklich von der Festplatte löschen?')){{showInstantProgress('Lösche Folge von Festplatte...'); return true;}} return false;">
-                    <button type="submit" class="btn-danger-sm" title="Diese einzelne Folge von der Festplatte löschen">🗑️ Folge löschen</button>
-                </form>'''
+                    </form>''' if not is_mp4 else ""
+            export_btn = f'''<button type="button" class="btn-sm" style="background:#059669; padding:3px 8px; font-size:0.78rem;" onclick="exportSingleHardlink(\'{ep['id']}\', \'{html.escape(ep.get('title') or '')}\')" title="Hardlink in Export-Ordner erstellen (0 MB Speicherplatz)">🔗 Exportieren</button>''' if is_mp4 else ""
+            del_btn = f'''<button type="button" class="btn-danger-sm" onclick="deleteSingleEpisode(event, \'{ep['id']}\')" title="Diese einzelne Folge von der Festplatte löschen">🗑️ Folge löschen</button>'''
             ep_rows += f'''
-                <tr>
+                <tr id="ep-row-{ep['id']}">
                     <td style="font-size:0.9rem;">{html.escape(ep.get('title') or 'Unbenannt')}</td>
                     <td>{ep_mode}</td>
                     <td class="muted" style="font-size:0.85rem;">{html.escape(ep.get('aired') or '-')}</td>
-                    <td style="text-align:right;">{up_btn} {del_btn}</td>
+                    <td style="text-align:right;">{up_btn} {export_btn} {del_btn}</td>
                 </tr>
             '''
 
@@ -2249,19 +2402,25 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
                 p_par = p_base.parent
                 show_folder_path = str(p_par.parent if p_par.name.startswith("Season ") else p_par)
 
+        card_mode = "both" if (s["has_strm"] and s["has_mp4"]) else ("mp4" if s["has_mp4"] else "strm")
+        export_show_btn = f'''
+            <button type="button" class="btn-sm" style="background:#059669; padding:5px 9px;" onclick="exportShowHardlink(\'{html.escape(s_title)}\')" title="Alle MP4-Folgen dieser Sendung per Hardlink in den Export-Ordner verlinken (0 MB)">🔗 Exportieren</button>
+        ''' if s["has_mp4"] else ""
+
         shows_cards_html += f'''
-        <div class="card" style="margin-bottom:12px;">
+        <div class="card show-card" data-mode="{card_mode}" style="margin-bottom:12px;">
             <div class="card-head">
-                <div>
+                <div style="display:flex; align-items:center; flex-wrap:wrap; gap:6px;">
+                    <input type="checkbox" class="show-batch-cb" value="{html.escape(s_title)}" data-dir="{html.escape(show_folder_path)}" onchange="updateBatchToolbar()" title="Sendung auswählen" style="margin-right:4px; transform:scale(1.15); cursor:pointer;">
                     <strong style="font-size:1.05rem;">{html.escape(s_title)}</strong>
                     <span class="badge">{html.escape(s_chan)}</span>
                     <span class="cat-pill">{html.escape(s_cat)}</span>
-                    <span class="badge ok">{len(eps)}</span>
+                    <span class="badge ok ep-count-badge">{len(eps)}</span>
                     {badges_html}
-                    <span class="muted" style="margin-left:10px; font-size:0.8rem;">{added_date}</span>
+                    <span class="muted" style="margin-left:6px; font-size:0.8rem;">{added_date}</span>
                 </div>
-                <div>
-                    {fetch_all_btn} {download_all_btn}
+                <div style="display:flex; align-items:center; gap:4px; flex-wrap:wrap;">
+                    {fetch_all_btn} {download_all_btn} {export_show_btn}
                     <form method="post" action="/delete/show" style="display:inline;" onsubmit="if(confirm('Möchtest du die gesamte Sendung \'{html.escape(s_title)}\' und ALLE zugehörigen Dateien unwiderruflich von der Festplatte löschen?')){{showInstantProgress('Lösche Sendung und Dateien von Festplatte...'); return true;}} return false;">
                         <input type="hidden" name="show_name" value="{html.escape(s_title)}">
                         <input type="hidden" name="dir_path" value="{html.escape(show_folder_path)}">
@@ -2394,6 +2553,11 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
   .preset-row:last-child {{ border-bottom: none; }}
   .preset-label {{ display: flex; align-items: center; gap: 8px; font-size: 0.92rem; cursor: pointer; min-width: 260px; }}
   .shows-preview {{ font-size: 0.8rem; color: #6b7280; text-align: right; }}
+
+    .filter-tab-btn { background:transparent; border:none; color:#94a3b8; padding:4px 10px; border-radius:4px; font-size:0.8rem; cursor:pointer; font-weight:500; transition:all 0.15s; }
+    .filter-tab-btn:hover { color:#fff; background:#2d3748; }
+    .filter-tab-btn.active { color:#38bdf8; background:#1e293b; font-weight:600; }
+
 </style>
 </head>
 <body>
@@ -2482,6 +2646,16 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
       {render_channel_select(channel)}
       <button type="submit" class="btn">Suchen</button>
     </form>
+    {f"""
+    <div style="margin-top:12px; display:flex; align-items:center; flex-wrap:wrap; gap:6px;">
+      <span class="muted" style="font-size:0.82rem; margin-right:2px;">Letzte Suchen:</span>
+      {"".join([f'''<span class="badge" style="background:#1e293b; color:#93c5fd; padding:3px 8px; border-radius:12px; display:inline-flex; align-items:center; gap:5px;">
+        <a href="/?tab=search&q={urllib.parse.quote(term)}" style="color:#93c5fd; text-decoration:none; font-size:0.84rem;">🔍 {html.escape(term)}</a>
+        <button type="button" onclick="removeSearchTerm(event, \'{html.escape(term)}\')" style="background:none; border:none; color:#64748b; cursor:pointer; font-size:0.85rem; line-height:1; padding:0 2px;" title="Aus Verlauf entfernen">✕</button>
+      </span>''' for term in state.get("search_history", [])])}
+      <button type="button" onclick="clearSearchHistory()" style="background:none; border:none; color:#ef4444; font-size:0.78rem; cursor:pointer; margin-left:8px;" title="Suchverlauf leeren">✕ Verlauf leeren</button>
+    </div>
+    """ if state.get("search_history") else ""}
   </div>
   {search_html}
   ''' if tab == 'search' else ''}
@@ -2543,8 +2717,25 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
     """ if paused_subs else "<span class='muted'>Keine angehaltenen Abonnements vorhanden.</span>"}
   </div>
 
-  <h4 style="margin:16px 0 8px 0;">Alle Medienordner ({len(sorted_shows)})</h4>
-  {shows_cards_html if shows_cards_html else "<div class='card muted'>Noch keine Medien vorhanden. Starte einen Abgleich im Reiter ÖRR Mediathek!</div>"}
+  <div style="display:flex; justify-content:space-between; align-items:center; margin:20px 0 10px 0; flex-wrap:wrap; gap:10px;">
+    <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+      <h4 style="margin:0;">Alle Medienordner (<span id="visibleShowsCount">{len(sorted_shows)}</span>)</h4>
+      <div style="display:inline-flex; gap:4px; background:#1e2430; padding:3px; border-radius:6px;">
+        <button type="button" class="filter-tab-btn active" onclick="filterMediaCards('all', this)">Alle</button>
+        <button type="button" class="filter-tab-btn" onclick="filterMediaCards('strm', this)">Nur STRM</button>
+        <button type="button" class="filter-tab-btn" onclick="filterMediaCards('mp4', this)">Nur MP4 (Downloads)</button>
+      </div>
+    </div>
+    <div style="display:flex; align-items:center; gap:12px;">
+      <label class="chk" style="font-size:0.86rem; cursor:pointer;">
+        <input type="checkbox" id="selectAllShowsCb" onchange="toggleSelectAllShows(this)"> Alle sichtbaren auswählen
+      </label>
+      <button type="button" id="batchDeleteBtn" class="btn-danger-sm" style="display:none; background:#dc2626; font-weight:600; padding:6px 14px; font-size:0.85rem;" onclick="batchDeleteSelectedShows()">🗑️ Ausgewählte (0) löschen</button>
+    </div>
+  </div>
+  <div id="mediaCardsContainer">
+    {shows_cards_html if shows_cards_html else "<div class='card muted'>Noch keine Medien vorhanden. Starte einen Abgleich im Reiter ÖRR Mediathek!</div>"}
+  </div>
   ''' if tab == 'library' else ''}
 
   {f'''
@@ -2602,6 +2793,10 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
             <option value="strm" {'selected' if cfg.get('default_mode')=='strm' else ''}>STRM (0 MB Stream - ideal für Jellyfin/Kodi/Emby)</option>
             <option value="mp4" {'selected' if cfg.get('default_mode')=='mp4' else ''}>MP4-Download (Offline / ideal für Plex)</option>
           </select>
+        </label>
+        <label>
+          Standard Export-Zielordner (für Hardlinks):
+          <input type="text" name="export_root" value="{html.escape(cfg.get('export_root',''))}" placeholder="z.B. /media/Export oder /media/Filme">
         </label>
         <label>
           Sync-Intervall (Stunden):
@@ -2683,6 +2878,178 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
       }}
     }}
 
+    
+    // --- IN-PLACE FOLGE LÖSCHEN OHNE RELOAD ---
+    async function deleteSingleEpisode(event, entryId) {{
+      if (!confirm("Diese Folge wirklich von der Festplatte löschen?")) return;
+      const btn = event.target;
+      const tr = document.getElementById("ep-row-" + entryId) || btn.closest("tr");
+      const card = btn.closest(".card");
+      btn.disabled = true;
+      btn.innerText = "Lösche...";
+
+      try {{
+        const res = await fetch("/api/delete-entry/" + entryId, {{method: "POST"}});
+        const data = await res.json();
+        if (data.ok) {{
+          if (tr) tr.remove();
+          if (card) {{
+            const badge = card.querySelector(".ep-count-badge");
+            if (badge) {{
+              let count = parseInt(badge.innerText) || 0;
+              if (count > 1) {{
+                badge.innerText = (count - 1);
+                const sum = card.querySelector("summary");
+                if (sum) sum.innerText = "Folgen anzeigen (" + (count - 1) + ") ▾";
+              }} else {{
+                card.remove();
+                updateVisibleCount();
+              }}
+            }}
+          }}
+        }} else {{
+          alert("Fehler beim Löschen: " + (data.msg || "Unbekannt"));
+          btn.disabled = false;
+          btn.innerText = "🗑️ Folge löschen";
+        }}
+      }} catch (err) {{
+        alert("Netzwerkfehler beim Löschen: " + err);
+        btn.disabled = false;
+        btn.innerText = "🗑️ Folge löschen";
+      }}
+    }}
+
+    // --- HARDLINK EXPORT ---
+    async function exportSingleHardlink(entryId, title) {{
+      showInstantProgress("Exportiere Hardlink für " + title + "...");
+      try {{
+        const res = await fetch("/api/export-hardlink", {{
+          method: "POST",
+          headers: {{"Content-Type": "application/json"}},
+          body: JSON.stringify({{entry_id: entryId}})
+        }});
+        const d = await res.json();
+        alert(d.msg);
+      }} catch (e) {{
+        alert("Export-Fehler: " + e);
+      }}
+    }}
+
+    async function exportShowHardlink(showName) {{
+      showInstantProgress("Exportiere Sendung " + showName + "...");
+      try {{
+        const res = await fetch("/api/export-hardlink", {{
+          method: "POST",
+          headers: {{"Content-Type": "application/json"}},
+          body: JSON.stringify({{show_name: showName}})
+        }});
+        const d = await res.json();
+        alert(d.msg);
+      }} catch (e) {{
+        alert("Export-Fehler: " + e);
+      }}
+    }}
+
+    // --- BATCH SELECTION & FILTERING ---
+    function updateBatchToolbar() {{
+      const cbs = document.querySelectorAll(".show-batch-cb:checked");
+      const btn = document.getElementById("batchDeleteBtn");
+      if (btn) {{
+        if (cbs.length > 0) {{
+          btn.style.display = "inline-block";
+          btn.innerText = "🗑️ Ausgewählte (" + cbs.length + ") löschen";
+        }} else {{
+          btn.style.display = "none";
+        }}
+      }}
+    }}
+
+    function toggleSelectAllShows(masterCb) {{
+      const cards = document.querySelectorAll(".show-card");
+      cards.forEach(card => {{
+        if (card.style.display !== "none") {{
+          const cb = card.querySelector(".show-batch-cb");
+          if (cb) cb.checked = masterCb.checked;
+        }}
+      }});
+      updateBatchToolbar();
+    }}
+
+    async function batchDeleteSelectedShows() {{
+      const cbs = Array.from(document.querySelectorAll(".show-batch-cb:checked"));
+      if (cbs.length === 0) return;
+      if (!confirm("Möchtest du wirklich alle " + cbs.length + " ausgewählten Sendungen und zugehörigen Dateien von der Festplatte löschen?")) return;
+
+      const showNames = cbs.map(cb => cb.value);
+      showInstantProgress("Lösche " + showNames.length + " Sendungen...");
+      try {{
+        const res = await fetch("/api/delete-shows/batch", {{
+          method: "POST",
+          headers: {{"Content-Type": "application/json"}},
+          body: JSON.stringify({{shows: showNames}})
+        }});
+        const d = await res.json();
+        if (d.ok) {{
+          cbs.forEach(cb => {{
+            const card = cb.closest(".card");
+            if (card) card.remove();
+          }});
+          updateVisibleCount();
+          updateBatchToolbar();
+        }} else {{
+          alert("Fehler: " + d.msg);
+        }}
+      }} catch (err) {{
+        alert("Fehler beim Sammellöschen: " + err);
+      }}
+    }}
+
+    function filterMediaCards(mode, btn) {{
+      document.querySelectorAll(".filter-tab-btn").forEach(b => b.classList.remove("active"));
+      if (btn) btn.classList.add("active");
+
+      const cards = document.querySelectorAll(".show-card");
+      cards.forEach(card => {{
+        const cardMode = card.getAttribute("data-mode");
+        if (mode === "all") {{
+          card.style.display = "";
+        }} else if (mode === "strm") {{
+          card.style.display = (cardMode === "strm" || cardMode === "both") ? "" : "none";
+        }} else if (mode === "mp4") {{
+          card.style.display = (cardMode === "mp4" || cardMode === "both") ? "" : "none";
+        }}
+      }});
+      updateVisibleCount();
+    }}
+
+    function updateVisibleCount() {{
+      const visible = Array.from(document.querySelectorAll(".show-card")).filter(c => c.style.display !== "none").length;
+      const el = document.getElementById("visibleShowsCount");
+      if (el) el.innerText = visible;
+    }}
+
+    // --- SUCH-HISTORIE HELPERS ---
+    async function removeSearchTerm(e, term) {{
+      e.preventDefault();
+      e.stopPropagation();
+      const chip = e.target.closest(".badge");
+      try {{
+        await fetch("/api/search-history/remove", {{
+          method: "POST",
+          headers: {{"Content-Type": "application/json"}},
+          body: JSON.stringify({{term: term}})
+        }});
+        if (chip) chip.remove();
+      }} catch (err) {{}}
+    }}
+
+    async function clearSearchHistory() {{
+      try {{
+        await fetch("/api/search-history/clear", {{method: "POST"}});
+        location.reload();
+      }} catch (err) {{}}
+    }}
+
     async function testPlex() {{
       const el = document.getElementById('plexResult');
       el.innerHTML = '<span class="muted">Teste Plex Verbindung...</span>';
@@ -2737,6 +3104,7 @@ def route_import(
 @app.post("/settings")
 def route_settings(
     media_root: str = Form("/media"),
+    export_root: str = Form(""),
     base_url: str = Form("http://localhost:8082"),
     jellyfin_url: str = Form("http://localhost:8096"),
     jellyfin_api_key: str = Form(""),
@@ -2749,6 +3117,7 @@ def route_settings(
 ):
     cfg = load_config()
     cfg["media_root"] = media_root.strip() or "/media"
+    cfg["export_root"] = export_root.strip()
     cfg["base_url"] = base_url.strip().rstrip("/")
     cfg["jellyfin_url"] = jellyfin_url.strip().rstrip("/")
     cfg["jellyfin_api_key"] = jellyfin_api_key.strip()
