@@ -30,6 +30,17 @@ state_lock = threading.Lock()
 stream_cache: Dict[str, dict] = {}
 cancel_requested = threading.Event()
 
+from concurrent.futures import ThreadPoolExecutor
+
+download_executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="dl-worker")
+active_downloads = {} # entry_id -> dict(title, percent, mb_done, mb_total, status)
+downloads_lock = threading.Lock()
+
+def get_downloads_status():
+    with downloads_lock:
+        return list(active_downloads.values())
+
+
 active_procs = []
 procs_lock = threading.Lock()
 
@@ -909,8 +920,10 @@ def check_stream_url_alive(url: str, timeout: int = 6) -> bool:
 
 def reconcile_state_with_disk():
     """
-    Entfernt alle Eintraege aus state['entries'], deren .strm oder .mp4 Datei
-    auf der Festplatte nicht mehr existiert (z.B. nach manueller Loeschung).
+    Gleicht state['entries'] lueckenlos mit der Festplatte ab:
+    - Prueft ob .mp4 Dateien existieren und schaltet mode automatisch auf 'mp4' um.
+    - Liest direct_url aus vorhandenen .strm Dateien nach, falls im state fehlend.
+    - Entfernt geloeschte Eintraege sauber aus dem State.
     """
     cfg = load_config()
     state = load_state()
@@ -923,15 +936,45 @@ def reconcile_state_with_disk():
         fp = Path(fp_str) if fp_str else None
         bp = Path(bp_str) if bp_str else None
 
-        has_file = False
-        if fp and fp.exists():
-            has_file = True
-        elif bp and (bp.with_suffix(".strm").exists() or bp.with_suffix(".mp4").exists()):
-            has_file = True
+        # 1. Echte MP4 Datei-Pruefung
+        mp4_found = False
+        if fp and fp.suffix.lower() == ".mp4" and fp.exists() and fp.stat().st_size > 10000:
+            mp4_found = True
+        elif bp and bp.with_suffix(".mp4").exists() and bp.with_suffix(".mp4").stat().st_size > 10000:
+            mp4_found = True
+            e["file_path"] = str(bp.with_suffix(".mp4"))
 
-        if not has_file:
-            del state["entries"][eid]
-            changed = True
+        if mp4_found:
+            if e.get("mode") != "mp4":
+                e["mode"] = "mp4"
+                changed = True
+        else:
+            # 2. STRM Pruefung
+            strm_found = False
+            strm_path = None
+            if fp and fp.suffix.lower() == ".strm" and fp.exists():
+                strm_found = True
+                strm_path = fp
+            elif bp and bp.with_suffix(".strm").exists():
+                strm_found = True
+                strm_path = bp.with_suffix(".strm")
+                e["file_path"] = str(strm_path)
+
+            if strm_found:
+                if e.get("mode") != "strm":
+                    e["mode"] = "strm"
+                    changed = True
+                if not e.get("direct_url") and strm_path and strm_path.exists():
+                    try:
+                        content = strm_path.read_text(encoding="utf-8").strip()
+                        if content.startswith("http"):
+                            e["direct_url"] = content
+                            changed = True
+                    except Exception:
+                        pass
+            else:
+                del state["entries"][eid]
+                changed = True
 
     if changed:
         save_state(state)
@@ -1131,6 +1174,11 @@ def import_mediathek_items(
         "current": show_title,
         "last_msg": ""
     })
+
+    # Automatische Film-Erkennung wenn Kategorie 'Filme' gewaehlt
+    if category == "Filme":
+        is_movie = True
+        subscribe = False
 
     try:
         if is_movie:
@@ -1355,34 +1403,110 @@ def import_mediathek_items(
 
 
 def download_single_entry_mp4(entry: dict) -> bool:
+    eid = entry.get("id") or make_entry_id(entry.get("title", "ep"))
+    title = entry.get("title", "Video")
+    with downloads_lock:
+        active_downloads[eid] = {
+            "id": eid,
+            "title": title,
+            "percent": 0,
+            "mb_done": 0.0,
+            "mb_total": 0.0,
+            "status": "downloading"
+        }
+
     try:
-        base = Path(entry["base_path"])
+        base = Path(entry["base_path"]) if entry.get("base_path") else Path(entry.get("file_path", "")).with_suffix("")
         mp4_file = base.with_suffix(".mp4")
         if mp4_file.exists() and mp4_file.stat().st_size > 10000:
             base.with_suffix(".strm").unlink(missing_ok=True)
+            entry["mode"] = "mp4"
+            entry["file_path"] = str(mp4_file)
+            st = load_state()
+            if eid in st.get("entries", {}):
+                st["entries"][eid]["mode"] = "mp4"
+                st["entries"][eid]["file_path"] = str(mp4_file)
+                save_state(st)
+            with downloads_lock:
+                active_downloads[eid]["percent"] = 100
+                active_downloads[eid]["status"] = "finished"
             return True
 
-        progress_state.update({
-            "active": True,
-            "percent": 5,
-            "current": f"Starte Download: {entry.get('title')}",
-            "last_msg": ""
-        })
+        # Fallback: Falls direct_url fehlt, aus .strm Datei lesen
+        url = entry.get("direct_url") or ""
+        if not url:
+            strm_file = base.with_suffix(".strm")
+            if strm_file.exists():
+                try:
+                    c = strm_file.read_text(encoding="utf-8").strip()
+                    if c.startswith("http"):
+                        url = c
+                except Exception:
+                    pass
 
-        ok = False
-        if entry.get("direct_url"):
-            ok = download_file_stream(entry["direct_url"], mp4_file, title=entry.get("title", ""))
+        if not url:
+            print(f"[Download Error] Keine URL für {title}")
+            with downloads_lock:
+                active_downloads[eid]["status"] = "failed"
+            return False
+
+        def progress_cb(pct, done_mb, total_mb):
+            with downloads_lock:
+                if eid in active_downloads:
+                    active_downloads[eid]["percent"] = pct
+                    active_downloads[eid]["mb_done"] = round(done_mb, 1)
+                    active_downloads[eid]["mb_total"] = round(total_mb, 1)
+
+        ok = download_file_stream_with_cb(url, mp4_file, title=title, callback=progress_cb)
         if ok:
             base.with_suffix(".strm").unlink(missing_ok=True)
-            progress_state["percent"] = 100
-            progress_state["last_msg"] = f"Download fertig: {entry.get('title')}"
+            entry["mode"] = "mp4"
+            entry["file_path"] = str(mp4_file)
+            st = load_state()
+            if eid in st.get("entries", {}):
+                st["entries"][eid]["mode"] = "mp4"
+                st["entries"][eid]["file_path"] = str(mp4_file)
+                save_state(st)
+            with downloads_lock:
+                active_downloads[eid]["percent"] = 100
+                active_downloads[eid]["status"] = "finished"
+            trigger_media_servers_refresh(load_config())
             return True
+        else:
+            with downloads_lock:
+                active_downloads[eid]["status"] = "failed"
     except Exception as e:
-        print(f"[Download Error] {entry.get('title')}: {e}")
-        progress_state["last_msg"] = f"Download-Fehler: {e}"
-    finally:
-        progress_state["active"] = False
+        print(f"[Download Error] {title}: {e}")
+        with downloads_lock:
+            active_downloads[eid]["status"] = "failed"
     return False
+
+
+def download_file_stream_with_cb(url: str, dest: Path, title: str = "", callback=None) -> bool:
+    try:
+        with requests.get(url, headers={"User-Agent": USER_AGENT}, stream=True, timeout=30) as r:
+            r.raise_for_status()
+            total_size = int(r.headers.get("content-length", 0))
+            downloaded = 0
+            with open(dest, "wb") as f:
+                for chunk in r.iter_content(chunk_size=1024 * 1024):
+                    if cancel_requested.is_set():
+                        dest.unlink(missing_ok=True)
+                        return False
+                    if chunk:
+                        f.write(chunk)
+                        downloaded += len(chunk)
+                        if total_size > 0 and callback:
+                            pct = min(99, int((downloaded / total_size) * 100))
+                            callback(pct, downloaded / (1024 * 1024), total_size / (1024 * 1024))
+        if callback and total_size > 0:
+            callback(100, total_size / (1024 * 1024), total_size / (1024 * 1024))
+        return True
+    except Exception as e:
+        print(f"[Download Stream Error] {url}: {e}")
+        dest.unlink(missing_ok=True)
+        return False
+
 
 
 def run_show_download_all(show_name: str):
@@ -1618,7 +1742,34 @@ def get_progress():
     data = dict(progress_state)
     if not progress_state.get("active") and progress_state.get("last_msg"):
         progress_state["last_msg"] = ""
+    data["downloads"] = get_downloads_status()
     return JSONResponse(data)
+
+
+@app.post("/api/upgrade/{entry_id}")
+def api_upgrade_single(entry_id: str):
+    state = load_state()
+    entry = state["entries"].get(entry_id)
+    if not entry:
+        return {"ok": False, "msg": "Eintrag nicht gefunden"}
+    download_executor.submit(download_single_entry_mp4, entry)
+    return {"ok": True, "msg": f"Download eingereiht: {entry.get('title')}"}
+
+
+@app.post("/api/delete-entries/batch")
+def api_delete_entries_batch(payload: dict):
+    entry_ids = payload.get("entry_ids", [])
+    if not entry_ids:
+        return {"ok": False, "msg": "Keine Folgen ausgewählt."}
+    deleted = 0
+    for eid in entry_ids:
+        try:
+            run_delete_entry_task(eid)
+            deleted += 1
+        except Exception:
+            pass
+    return {"ok": True, "deleted": deleted}
+
 
 
 @app.post("/api/cancel")
@@ -1732,7 +1883,7 @@ def route_upgrade_single(entry_id: str):
     state = load_state()
     entry = state["entries"].get(entry_id)
     if entry and entry.get("mode") != "mp4":
-        threading.Thread(target=download_single_entry_mp4, args=(entry,), daemon=True).start()
+        download_executor.submit(download_single_entry_mp4, entry)
     return RedirectResponse("/?tab=library", status_code=303)
 
 
@@ -2379,14 +2530,15 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
         ep_rows = ""
         for ep in eps:
             is_mp4 = (ep.get("mode") == "mp4")
-            ep_mode = '<span class="badge ok">MP4</span>' if is_mp4 else '<span class="badge">STRM</span>'
-            up_btn = f'''<form method="post" action="/upgrade/{ep['id']}" style="display:inline;" onsubmit="showInstantProgress(\'Starte MP4-Download...\');">
-                        <button type="submit" class="btn-sm">Als MP4 laden</button>
-                    </form>''' if not is_mp4 else ""
+            ep_mode = '<span class="badge ok" style="background:#065f46; color:#a7f3d0; font-weight:600; padding:3px 8px;">💾 Download (MP4 / Offline)</span>' if is_mp4 else '<span class="badge" style="background:#1e3a8a; color:#bfdbfe; font-weight:500; padding:3px 8px;">🌐 Stream (STRM / 0 MB)</span>'
+            up_btn = f'''<button type="button" class="btn-sm" id="btn-dl-{ep['id']}" style="background:#2563eb; padding:3px 8px;" onclick="triggerSingleDownload(\'{ep['id']}\', \'{html.escape(ep.get('title') or '')}\')">⬇️ Als MP4 laden</button>''' if not is_mp4 else ""
             export_btn = f'''<button type="button" class="btn-sm" style="background:#059669; padding:3px 8px; font-size:0.78rem;" onclick="exportSingleHardlink(\'{ep['id']}\', \'{html.escape(ep.get('title') or '')}\')" title="Hardlink in Export-Ordner erstellen (0 MB Speicherplatz)">🔗 Exportieren</button>''' if is_mp4 else ""
-            del_btn = f'''<button type="button" class="btn-danger-sm" onclick="deleteSingleEpisode(event, \'{ep['id']}\')" title="Diese einzelne Folge von der Festplatte löschen">🗑️ Folge löschen</button>'''
+            del_btn = f'''<button type="button" class="btn-danger-sm" onclick="deleteSingleEpisode(event, \'{ep['id']}\')" title="Diese einzelne Folge von der Festplatte löschen">🗑️ Löschen</button>'''
             ep_rows += f'''
                 <tr id="ep-row-{ep['id']}">
+                    <td style="width:24px; text-align:center;">
+                        <input type="checkbox" class="ep-batch-cb ep-cb-{sanitize_filename(s_title)}" value="{ep['id']}" onchange="updateEpBatchToolbar(\'{sanitize_filename(s_title)}\')" style="cursor:pointer; transform:scale(1.1);">
+                    </td>
                     <td style="font-size:0.9rem;">{html.escape(ep.get('title') or 'Unbenannt')}</td>
                     <td>{ep_mode}</td>
                     <td class="muted" style="font-size:0.85rem;">{html.escape(ep.get('aired') or '-')}</td>
@@ -2429,11 +2581,18 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
                     </form>
                 </div>
             </div>
-            <details style="margin-top:8px;">
-                <summary class="muted" style="cursor:pointer; font-size:0.85rem;">Folgen anzeigen ({len(eps)}) ▾</summary>
-                <table style="margin-top:8px; width:100%;">
+            <details style="margin-top:8px;" id="details-{sanitize_filename(s_title)}">
+                <summary class="muted" style="cursor:pointer; font-size:0.85rem; font-weight:500;">Folgen anzeigen ({len(eps)}) ▾</summary>
+                <div style="display:flex; justify-content:space-between; align-items:center; margin:8px 0 4px 0; background:#161922; padding:6px 10px; border-radius:5px;">
+                    <label class="chk" style="font-size:0.82rem; cursor:pointer;">
+                        <input type="checkbox" onchange="toggleSelectAllEpisodes(\'{sanitize_filename(s_title)}\', this)"> Alle Folgen auswählen
+                    </label>
+                    <button type="button" id="epBatchDeleteBtn-{sanitize_filename(s_title)}" class="btn-danger-sm" style="display:none; font-weight:600; padding:4px 10px;" onclick="batchDeleteSelectedEpisodes(\'{sanitize_filename(s_title)}\')">🗑️ Ausgewählte Folgen löschen</button>
+                </div>
+                <table style="margin-top:4px; width:100%;">
                     <thead>
                         <tr>
+                            <th style="width:24px;"></th>
                             <th>Titel</th>
                             <th>Modus</th>
                             <th>Datum</th>
@@ -2574,9 +2733,9 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
     </div>
   </div>
 
-  <div id="progressBox" class="progress-wrap">
+  <div id="progressBox" class="progress-wrap" style="min-width:320px; max-width:400px;">
     <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-      <div id="progressText" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:250px;">Verarbeite...</div>
+      <div id="progressText" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:260px; font-weight:600;">Verarbeite...</div>
       <div style="display:flex; align-items:center; gap:6px;">
         <form id="cancelForm" method="post" action="/api/cancel?tab={tab}" style="margin:0;">
           <button type="submit" class="btn-danger-sm" style="padding:2px 8px; font-weight:600; font-size:0.75rem;">Abbrechen</button>
@@ -2585,6 +2744,8 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
       </div>
     </div>
     <div class="bar-bg"><div id="progressFill" class="bar-fill"></div></div>
+    <div id="downloadsQueueList" style="margin-top:8px; display:none; border-top:1px solid #2d3748; padding-top:6px; font-size:0.8rem; max-height:180px; overflow-y:auto;">
+    </div>
   </div>
 
   {f'''
@@ -2838,27 +2999,61 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
         const box = document.getElementById('progressBox');
         if (!box) return;
 
-        if (data.active) {{
-          if (hideTimeout) {{ clearTimeout(hideTimeout); hideTimeout = null; }}
+        const dls = data.downloads || [];
+        const qList = document.getElementById('downloadsQueueList');
+
+        // Multi-Download Queue Rendering
+        if (dls.length > 0) {{
           box.style.display = 'block';
-          document.getElementById('progressText').innerText = data.current ? data.current : 'Verarbeite...';
-          document.getElementById('progressFill').style.width = (data.percent || 0) + '%';
+          if (hideTimeout) {{ clearTimeout(hideTimeout); hideTimeout = null; }}
+          qList.style.display = 'block';
+          let qHtml = '';
+          let activeCount = 0;
+          dls.forEach(dl => {{
+            const isFin = dl.status === 'finished';
+            const isFail = dl.status === 'failed';
+            const statusIcon = isFin ? '✓' : (isFail ? '✗' : '⬇️');
+            const statusColor = isFin ? '#86efac' : (isFail ? '#f87171' : '#38bdf8');
+            if (!isFin && !isFail) activeCount++;
+
+            qHtml += '<div style="margin-bottom:6px;">' +
+              '<div style="display:flex; justify-content:space-between; align-items:center;">' +
+                '<span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:200px; color:' + statusColor + ';">' + statusIcon + ' ' + dl.title + '</span>' +
+                '<span style="font-weight:600; color:' + statusColor + ';">' + dl.percent + '%</span>' +
+              '</div>' +
+              '<div style="background:#1f2937; height:4px; border-radius:2px; margin-top:2px;">' +
+                '<div style="background:' + statusColor + '; height:100%; width:' + dl.percent + '%; transition:width 0.3s;"></div>' +
+              '</div>' +
+              (dl.mb_total > 0 ? '<div style="font-size:0.75rem; color:#9ca3af; text-align:right;">' + dl.mb_done + ' / ' + dl.mb_total + ' MB</div>' : '') +
+            '</div>';
+          }});
+          qList.innerHTML = qHtml;
+          document.getElementById('progressText').innerText = 'Downloads aktiv (' + activeCount + ' parallel)...';
+          document.getElementById('progressFill').style.width = '100%';
         }} else {{
-          if (data.last_msg) {{
+          if (qList) qList.style.display = 'none';
+          if (data.active) {{
+            if (hideTimeout) {{ clearTimeout(hideTimeout); hideTimeout = null; }}
             box.style.display = 'block';
-            document.getElementById('progressFill').style.width = '100%';
-            const isErr = data.last_msg.toLowerCase().includes('fehler') || data.last_msg.toLowerCase().includes('error');
-            const color = isErr ? '#f87171' : '#86efac';
-            const icon = isErr ? '✗ ' : '✓ ';
-            document.getElementById('progressText').innerHTML = '<span style="color:' + color + '; font-weight:600;">' + icon + data.last_msg + '</span>';
-            if (!hideTimeout) {{
-              hideTimeout = setTimeout(() => {{
-                box.style.display = 'none';
-                hideTimeout = null;
-              }}, 3500);
+            document.getElementById('progressText').innerText = data.current ? data.current : 'Verarbeite...';
+            document.getElementById('progressFill').style.width = (data.percent || 0) + '%';
+          }} else {{
+            if (data.last_msg) {{
+              box.style.display = 'block';
+              document.getElementById('progressFill').style.width = '100%';
+              const isErr = data.last_msg.toLowerCase().includes('fehler') || data.last_msg.toLowerCase().includes('error');
+              const color = isErr ? '#f87171' : '#86efac';
+              const icon = isErr ? '✗ ' : '✓ ';
+              document.getElementById('progressText').innerHTML = '<span style="color:' + color + '; font-weight:600;">' + icon + data.last_msg + '</span>';
+              if (!hideTimeout) {{
+                hideTimeout = setTimeout(() => {{
+                  box.style.display = 'none';
+                  hideTimeout = null;
+                }}, 3500);
+              }}
+            }} else if (!hideTimeout && box.style.display === 'block') {{
+              box.style.display = 'none';
             }}
-          }} else if (!hideTimeout && box.style.display === 'block') {{
-            box.style.display = 'none';
           }}
         }}
       }} catch (e) {{}}
@@ -2881,6 +3076,72 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
 
     
     // --- IN-PLACE FOLGE LÖSCHEN OHNE RELOAD ---
+    
+    // --- EPISODEN-BATCH-LOESCHEN ---
+    function updateEpBatchToolbar(showSlug) {{
+      const cbs = document.querySelectorAll('.ep-cb-' + showSlug + ':checked');
+      const btn = document.getElementById('epBatchDeleteBtn-' + showSlug);
+      if (btn) {{
+        if (cbs.length > 0) {{
+          btn.style.display = 'inline-block';
+          btn.innerText = '🗑️ Ausgewählte (' + cbs.length + ') löschen';
+        }} else {{
+          btn.style.display = 'none';
+        }}
+      }}
+    }}
+
+    function toggleSelectAllEpisodes(showSlug, masterCb) {{
+      const cbs = document.querySelectorAll('.ep-cb-' + showSlug);
+      cbs.forEach(cb => {{ cb.checked = masterCb.checked; }});
+      updateEpBatchToolbar(showSlug);
+    }}
+
+    async function batchDeleteSelectedEpisodes(showSlug) {{
+      const cbs = Array.from(document.querySelectorAll('.ep-cb-' + showSlug + ':checked'));
+      if (cbs.length === 0) return;
+      if (!confirm('Möchtest du wirklich alle ' + cbs.length + ' ausgewählten Folgen von der Festplatte löschen?')) return;
+
+      const eids = cbs.map(cb => cb.value);
+      showInstantProgress('Lösche ' + eids.length + ' Folgen...');
+      try {{
+        const res = await fetch('/api/delete-entries/batch', {{
+          method: 'POST',
+          headers: {{'Content-Type': 'application/json'}},
+          body: JSON.stringify({{entry_ids: eids}})
+        }});
+        const d = await res.json();
+        if (d.ok) {{
+          eids.forEach(eid => {{
+            const row = document.getElementById('ep-row-' + eid);
+            if (row) row.remove();
+          }});
+          updateEpBatchToolbar(showSlug);
+        }} else {{
+          alert('Fehler: ' + d.msg);
+        }}
+      }} catch (err) {{
+        alert('Fehler beim Löschen: ' + err);
+      }}
+    }}
+
+    // --- AJAX DOWNLOAD TRIGGER (KEIN RELOAD) ---
+    async function triggerSingleDownload(entryId, title) {{
+      const btn = document.getElementById('btn-dl-' + entryId);
+      if (btn) {{
+        btn.disabled = true;
+        btn.innerText = '⏳ In Warteschlange...';
+      }}
+      showInstantProgress('Reihe Download ein: ' + title);
+      try {{
+        const res = await fetch('/api/upgrade/' + entryId, {{method: 'POST'}});
+        const d = await res.json();
+      }} catch (e) {{
+        alert('Fehler beim Starten: ' + e);
+        if (btn) {{ btn.disabled = false; btn.innerText = '⬇️ Als MP4 laden'; }}
+      }}
+    }}
+
     async function deleteSingleEpisode(event, entryId) {{
       if (!confirm("Diese Folge wirklich von der Festplatte löschen?")) return;
       const btn = event.target;
