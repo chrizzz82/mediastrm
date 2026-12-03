@@ -346,6 +346,8 @@ DEFAULT_CONFIG = {
     "base_url": os.environ.get("BASE_URL", "http://localhost:8082"),
     "jellyfin_url": os.environ.get("JELLYFIN_URL", "http://localhost:8096"),
     "jellyfin_api_key": os.environ.get("JELLYFIN_API_KEY", ""),
+    "plex_url": os.environ.get("PLEX_URL", "http://localhost:32400"),
+    "plex_token": os.environ.get("PLEX_TOKEN", ""),
     "default_mode": "strm",
     "catalog_mode": "strm",
     "use_proxy_in_strm": False,
@@ -434,6 +436,10 @@ def load_config() -> dict:
         cfg["jellyfin_url"] = os.environ.get("JELLYFIN_URL")
     if os.environ.get("JELLYFIN_API_KEY"):
         cfg["jellyfin_api_key"] = os.environ.get("JELLYFIN_API_KEY")
+    if os.environ.get("PLEX_URL"):
+        cfg["plex_url"] = os.environ.get("PLEX_URL")
+    if os.environ.get("PLEX_TOKEN"):
+        cfg["plex_token"] = os.environ.get("PLEX_TOKEN")
     return cfg
 
 
@@ -575,6 +581,32 @@ def trigger_jellyfin_refresh(cfg: dict):
         jellyfin_request("POST", "/Library/Refresh", cfg)
     except Exception as e:
         print(f"[Jellyfin Refresh Error] {e}")
+
+
+def plex_request(method: str, path: str, cfg: dict) -> requests.Response:
+    base = cfg.get("plex_url", "").rstrip("/")
+    token = cfg.get("plex_token", "").strip()
+    sep = "&" if "?" in path else "?"
+    url = f"{base}{path}{sep}X-Plex-Token={token}" if token else f"{base}{path}"
+    headers = {
+        "X-Plex-Token": token,
+        "Accept": "application/json"
+    }
+    return requests.request(method, url, headers=headers, timeout=8)
+
+
+def trigger_plex_refresh(cfg: dict):
+    if not cfg.get("plex_token") or not cfg.get("plex_url"):
+        return
+    try:
+        plex_request("GET", "/library/sections/all/refresh", cfg)
+    except Exception as e:
+        print(f"[Plex Refresh Error] {e}")
+
+
+def trigger_media_servers_refresh(cfg: dict):
+    trigger_jellyfin_refresh(cfg)
+    trigger_plex_refresh(cfg)
 
 
 def query_mediathek(query: str, channel: str = "", size: int = 50) -> List[dict]:
@@ -1024,7 +1056,7 @@ def run_cleanup_dead_links():
         if changed or removed_subs:
             save_state(state)
             cfg = load_config()
-            trigger_jellyfin_refresh(cfg)
+            trigger_media_servers_refresh(cfg)
 
         msg_parts = [f"{removed_count} abgelaufene Beiträge entfernt"]
         if removed_subs:
@@ -1299,7 +1331,7 @@ def import_mediathek_items(
 
             cleanup_show_duplicates(show_dir, show_title)
 
-        trigger_jellyfin_refresh(cfg)
+        trigger_media_servers_refresh(cfg)
         if not cancel_requested.is_set():
             progress_state["last_msg"] = f"OK: {show_title} ({len(deduped_items)})"
     except Exception as e:
@@ -1375,7 +1407,7 @@ def run_show_download_all(show_name: str):
         save_state(st)
 
         cfg = load_config()
-        trigger_jellyfin_refresh(cfg)
+        trigger_media_servers_refresh(cfg)
         if not cancel_requested.is_set():
             progress_state["last_msg"] = f"OK: {show_name} ({downloaded}/{len(to_download)})"
     finally:
@@ -1510,7 +1542,7 @@ def run_catalog_sync():
             except Exception as e:
                 print(f"[Sync Custom Show Error] {c_title}: {e}")
 
-    trigger_jellyfin_refresh(cfg)
+    trigger_media_servers_refresh(cfg)
     if not cancel_requested.is_set():
         progress_state["last_msg"] = f"OK: Mediathek-Sync ({cat_mode.upper()})"
     progress_state["active"] = False
@@ -1591,6 +1623,25 @@ def api_test_jellyfin(url: Optional[str] = None, key: Optional[str] = None):
         return {"ok": True, "msg": f"OK: {info.get('ServerName')} (v{info.get('Version')})"}
     except Exception as e:
         return {"ok": False, "msg": str(e)}
+
+
+@app.get("/api/test-plex")
+def api_test_plex(url: Optional[str] = None, token: Optional[str] = None):
+    cfg = load_config()
+    if url and url.strip():
+        cfg["plex_url"] = url.strip()
+    if token is not None:
+        cfg["plex_token"] = token.strip()
+    try:
+        r = plex_request("GET", "/identity", cfg)
+        r.raise_for_status()
+        if cfg.get("plex_token"):
+            r_auth = plex_request("GET", "/library/sections", cfg)
+            if r_auth.status_code == 401:
+                return {"ok": False, "msg": "Plex erreichbar, aber X-Plex-Token ist ungültig (401)."}
+        return {"ok": True, "msg": "Plex Server erfolgreich verbunden!"}
+    except Exception as e:
+        return {"ok": False, "msg": f"Plex Verbindung fehlgeschlagen: {e}"}
 
 
 @app.post("/catalog/sync")
@@ -1681,7 +1732,7 @@ def route_cleanup_dead_links():
 def route_cleanup_duplicates():
     cleanup_all_duplicates()
     cfg = load_config()
-    trigger_jellyfin_refresh(cfg)
+    trigger_media_servers_refresh(cfg)
     return RedirectResponse("/?tab=library", status_code=303)
 
 
@@ -1758,7 +1809,7 @@ def run_delete_entry_task(entry_id: str):
             save_state(state)
             reconcile_state_with_disk()
             cleanup_inactive_subscriptions(check_mediathek=False)
-            trigger_jellyfin_refresh(load_config())
+            trigger_media_servers_refresh(load_config())
             progress_state["percent"] = 100
             progress_state["last_msg"] = f"Beitrag '{title}' erfolgreich von Festplatte gelöscht."
         else:
@@ -1851,7 +1902,7 @@ def run_delete_show_task(show_name: str, direct_dir: str = ""):
         save_state(state)
         reconcile_state_with_disk()
         cleanup_inactive_subscriptions(check_mediathek=False)
-        trigger_jellyfin_refresh(cfg)
+        trigger_media_servers_refresh(cfg)
         progress_state["percent"] = 100
         progress_state["last_msg"] = f"Sendung '{show_name}' und alle Dateien wurden vollständig gelöscht."
     except Exception as e:
@@ -2498,48 +2549,77 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
 
   {f'''
   <div class="card">
-    <h3 style="margin-top:0;">System-Einstellungen & Jellyfin-Anbindung</h3>
-    <form method="post" action="/settings" class="form-grid">
+    <h3 style="margin-top:0;">System-Einstellungen & Medienserver-Anbindung</h3>
+    <form method="post" action="/settings" class="form-grid" style="max-width:620px;">
       <label>
-        Medien-Quelle (Jellyfin Speicherpfad):
+        Medien-Quelle (Speicherpfad /media):
         <input type="text" name="media_root" value="{html.escape(cfg.get('media_root','/media'))}" required>
       </label>
       <label>
         Eigene Basis-URL (für Proxy/Streaming):
         <input type="text" name="base_url" value="{html.escape(cfg.get('base_url','http://localhost:8082'))}" required>
       </label>
-      <label>
-        Jellyfin Server-URL:
-        <input type="text" name="jellyfin_url" value="{html.escape(cfg.get('jellyfin_url','http://localhost:8096'))}">
-      </label>
-      <label>
-        Jellyfin API-Schlüssel:
-        <input type="text" name="jellyfin_api_key" value="{html.escape(cfg.get('jellyfin_api_key',''))}">
-      </label>
-      <label>
-        Standard-Modus für neue Importe:
-        <select name="default_mode">
-          <option value="strm" {'selected' if cfg.get('default_mode')=='strm' else ''}>STRM (0 MB Stream)</option>
-          <option value="mp4" {'selected' if cfg.get('default_mode')=='mp4' else ''}>MP4-Download (Offline)</option>
-        </select>
-      </label>
-      <label>
-        Sync-Intervall (Stunden):
-        <input type="number" name="sync_interval_hours" value="{cfg.get('sync_interval_hours',12)}" min="1" max="168">
-      </label>
-      <label class="chk">
-        <input type="checkbox" name="use_proxy_in_strm" {'checked' if cfg.get('use_proxy_in_strm', False) else ''}>
-        STRM-Streams über lokalen Server leiten (Proxy)
-      </label>
-      <label class="chk">
-        <input type="checkbox" name="auto_cleanup_expired" {'checked' if cfg.get('auto_cleanup_expired', True) else ''}>
-        Abgelaufene Beiträge automatisch bereinigen
-      </label>
-      <div style="display:flex; gap:10px; margin-top:8px;">
-        <button type="submit" class="btn">Einstellungen speichern</button>
-        <button type="button" class="btn-sm" onclick="testJellyfin()">Jellyfin Verbindung testen</button>
+
+      <div style="border-top:1px solid #222630; padding-top:12px; margin-top:6px;">
+        <strong style="color:#93c5fd; font-size:0.95rem;">Jellyfin / Emby Anbindung</strong>
+        <div class="muted" style="font-size:0.8rem; margin-bottom:8px;">Sendet nach jedem Import oder Löschvorgang einen Scan-Befehl (/Library/Refresh).</div>
+        <label>
+          Jellyfin / Emby Server-URL:
+          <input type="text" name="jellyfin_url" value="{html.escape(cfg.get('jellyfin_url','http://localhost:8096'))}">
+        </label>
+        <label>
+          API-Schlüssel:
+          <input type="text" name="jellyfin_api_key" value="{html.escape(cfg.get('jellyfin_api_key',''))}">
+        </label>
+        <div style="margin-top:6px;">
+          <button type="button" class="btn-sm" onclick="testJellyfin()">Jellyfin Verbindung testen</button>
+          <span id="jfResult" style="margin-left:10px; font-size:0.88rem;"></span>
+        </div>
       </div>
-      <div id="jfResult" style="margin-top:6px; font-size:0.88rem;"></div>
+
+      <div style="border-top:1px solid #222630; padding-top:12px; margin-top:6px;">
+        <strong style="color:#fcd34d; font-size:0.95rem;">Plex Media Server Anbindung</strong>
+        <div class="muted" style="font-size:0.8rem; margin-bottom:8px;">Sendet nach Importen einen Scan-Befehl an Plex (/library/sections/all/refresh). Hinweis: Für Plex wird MP4 empfohlen.</div>
+        <label>
+          Plex Server-URL:
+          <input type="text" name="plex_url" value="{html.escape(cfg.get('plex_url','http://localhost:32400'))}">
+        </label>
+        <label>
+          Plex Token (X-Plex-Token):
+          <input type="text" name="plex_token" value="{html.escape(cfg.get('plex_token',''))}">
+        </label>
+        <div style="margin-top:6px;">
+          <button type="button" class="btn-sm" onclick="testPlex()">Plex Verbindung testen</button>
+          <span id="plexResult" style="margin-left:10px; font-size:0.88rem;"></span>
+        </div>
+      </div>
+
+      <div style="border-top:1px solid #222630; padding-top:12px; margin-top:6px;">
+        <strong style="font-size:0.95rem;">Allgemeine Einstellungen</strong>
+        <label style="margin-top:8px;">
+          Standard-Modus für neue Importe:
+          <select name="default_mode">
+            <option value="strm" {'selected' if cfg.get('default_mode')=='strm' else ''}>STRM (0 MB Stream - ideal für Jellyfin/Kodi/Emby)</option>
+            <option value="mp4" {'selected' if cfg.get('default_mode')=='mp4' else ''}>MP4-Download (Offline / ideal für Plex)</option>
+          </select>
+        </label>
+        <label>
+          Sync-Intervall (Stunden):
+          <input type="number" name="sync_interval_hours" value="{cfg.get('sync_interval_hours',12)}" min="1" max="168">
+        </label>
+        <label class="chk">
+          <input type="checkbox" name="use_proxy_in_strm" {'checked' if cfg.get('use_proxy_in_strm', False) else ''}>
+          STRM-Streams über lokalen Server leiten (Proxy)
+        </label>
+        <label class="chk">
+          <input type="checkbox" name="auto_cleanup_expired" {'checked' if cfg.get('auto_cleanup_expired', True) else ''}>
+          Abgelaufene Beiträge automatisch bereinigen
+        </label>
+      </div>
+
+      <div style="margin-top:12px;">
+        <button type="submit" class="btn">Einstellungen speichern</button>
+      </div>
     </form>
   </div>
   ''' if tab == 'settings' else ''}
@@ -2602,6 +2682,20 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
         el.innerHTML = '<span class="err">✗ Fehler: ' + e + '</span>';
       }}
     }}
+
+    async function testPlex() {{
+      const el = document.getElementById('plexResult');
+      el.innerHTML = '<span class="muted">Teste Plex Verbindung...</span>';
+      const plexUrl = document.querySelector('input[name="plex_url"]')?.value || '';
+      const plexToken = document.querySelector('input[name="plex_token"]')?.value || '';
+      try {{
+        const res = await fetch('/api/test-plex?url=' + encodeURIComponent(plexUrl) + '&token=' + encodeURIComponent(plexToken));
+        const d = await res.json();
+        el.innerHTML = d.ok ? '<span style="color:#86efac;">✓ ' + d.msg + '</span>' : '<span class="err">✗ ' + d.msg + '</span>';
+      }} catch(e) {{
+        el.innerHTML = '<span class="err">✗ Fehler: ' + e + '</span>';
+      }}
+    }}
   </script>
 </body>
 </html>
@@ -2646,6 +2740,8 @@ def route_settings(
     base_url: str = Form("http://localhost:8082"),
     jellyfin_url: str = Form("http://localhost:8096"),
     jellyfin_api_key: str = Form(""),
+    plex_url: str = Form("http://localhost:32400"),
+    plex_token: str = Form(""),
     default_mode: str = Form("strm"),
     sync_interval_hours: int = Form(12),
     use_proxy_in_strm: Optional[str] = Form(None),
@@ -2656,6 +2752,8 @@ def route_settings(
     cfg["base_url"] = base_url.strip().rstrip("/")
     cfg["jellyfin_url"] = jellyfin_url.strip().rstrip("/")
     cfg["jellyfin_api_key"] = jellyfin_api_key.strip()
+    cfg["plex_url"] = plex_url.strip().rstrip("/")
+    cfg["plex_token"] = plex_token.strip()
     cfg["default_mode"] = default_mode
     cfg["sync_interval_hours"] = max(1, sync_interval_hours)
     cfg["use_proxy_in_strm"] = bool(use_proxy_in_strm)
