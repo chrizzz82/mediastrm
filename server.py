@@ -1,3 +1,4 @@
+import urllib.parse
 import os
 import re
 import json
@@ -2554,9 +2555,9 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
   .preset-label {{ display: flex; align-items: center; gap: 8px; font-size: 0.92rem; cursor: pointer; min-width: 260px; }}
   .shows-preview {{ font-size: 0.8rem; color: #6b7280; text-align: right; }}
 
-    .filter-tab-btn { background:transparent; border:none; color:#94a3b8; padding:4px 10px; border-radius:4px; font-size:0.8rem; cursor:pointer; font-weight:500; transition:all 0.15s; }
-    .filter-tab-btn:hover { color:#fff; background:#2d3748; }
-    .filter-tab-btn.active { color:#38bdf8; background:#1e293b; font-weight:600; }
+    .filter-tab-btn {{ background:transparent; border:none; color:#94a3b8; padding:4px 10px; border-radius:4px; font-size:0.8rem; cursor:pointer; font-weight:500; transition:all 0.15s; }}
+    .filter-tab-btn:hover {{ color:#fff; background:#2d3748; }}
+    .filter-tab-btn.active {{ color:#38bdf8; background:#1e293b; font-weight:600; }}
 
 </style>
 </head>
