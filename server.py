@@ -1175,10 +1175,14 @@ def import_mediathek_items(
         "last_msg": ""
     })
 
-    # Automatische Film-Erkennung wenn Kategorie 'Filme' gewaehlt
-    if category == "Filme":
+        # Automatische Film-Erkennung: Wenn Kategorie 'Filme' ODER Show-Titel film-typisch
+    topic_lower = show_title.strip().lower()
+    if category == "Filme" or is_movie or topic_lower in ("filme", "spielfilme", "film", "kino", "fernsehfilm", "filme im ersten", "zdf spielfilm", "filme & serien"):
         is_movie = True
         subscribe = False
+        category = "Filme"
+        target_category_dir = media_root / "Filme"
+        target_category_dir.mkdir(parents=True, exist_ok=True)
 
     try:
         if is_movie:
@@ -1187,25 +1191,33 @@ def import_mediathek_items(
                     progress_state["last_msg"] = "Vorgang abgebrochen."
                     break
 
-                raw_title = it.get("title") or show_title
-                movie_title = clean_display_title(show_title, raw_title)
+                raw_title = (it.get("title") or "").strip()
+                if topic_lower in ("filme", "spielfilme", "film", "kino", "fernsehfilm", "filme im ersten", "zdf spielfilm"):
+                    movie_title = clean_display_title("", raw_title)
+                else:
+                    movie_title = clean_display_title(show_title, raw_title)
+                if not movie_title:
+                    movie_title = raw_title or show_title
+
                 stream_url = pick_best_mvw_url(it) or it.get("url_video") or it.get("url_website") or ""
                 if not stream_url:
                     continue
 
                 ts = it.get("timestamp") or 0
                 aired = datetime.fromtimestamp(ts).strftime("%Y-%m-%d") if ts else ""
-                year = aired[:4] if aired else ""
+                year_match = re.search(r'\b(19\d\d|20\d\d)\b', movie_title + " " + (it.get("description") or ""))
+                year = year_match.group(1) if year_match else (aired[:4] if aired else "")
                 duration_min = max(1, int((it.get("duration") or 0) / 60))
 
-                folder_name = sanitize_filename(f"{movie_title} ({year})" if year else movie_title)
+                clean_title_no_year = re.sub(r'\s*\(\d{4}\)$', '', movie_title).strip()
+                folder_name = sanitize_filename(f"{clean_title_no_year} ({year})" if year else clean_title_no_year)
                 movie_dir = target_category_dir / folder_name
                 movie_dir.mkdir(parents=True, exist_ok=True)
 
                 base_name = folder_name
                 base_path = movie_dir / base_name
 
-                entry_id = make_entry_id(f"mov_{sanitize_filename(movie_title)}")
+                entry_id = make_entry_id(f"mov_{sanitize_filename(clean_title_no_year)}_{year}")
                 progress_state["current"] = f"{movie_title} ({idx}/{len(deduped_items)})"
 
                 actual_mode = mode
@@ -1234,7 +1246,7 @@ def import_mediathek_items(
 
                 write_movie_nfo(
                     base_path.with_suffix(".nfo"),
-                    title=movie_title,
+                    title=clean_title_no_year,
                     plot=it.get("description", ""),
                     aired=aired,
                     studio=channel or it.get("channel", "Mediathek"),
@@ -1250,11 +1262,11 @@ def import_mediathek_items(
                     "id": entry_id,
                     "source": "mediathek",
                     "provider": provider,
-                    "show": show_title,
+                    "show": clean_title_no_year,
                     "channel": channel or it.get("channel", ""),
-                    "title": movie_title,
+                    "title": clean_title_no_year,
                     "mode": actual_mode,
-                    "category": category,
+                    "category": "Filme",
                     "is_movie": True,
                     "file_path": str(media_file),
                     "base_path": str(base_path),
@@ -1268,6 +1280,10 @@ def import_mediathek_items(
                 progress_state["done"] = idx
                 progress_state["percent"] = int((idx / max(1, len(deduped_items))) * 100)
 
+            trigger_media_servers_refresh(cfg)
+            if not cancel_requested.is_set():
+                progress_state["last_msg"] = f"OK: {movie_title}"
+            return
         else:
             folder_name = sanitize_filename(show_title)
             show_dir = target_category_dir / folder_name
@@ -1432,17 +1448,32 @@ def download_single_entry_mp4(entry: dict) -> bool:
                 active_downloads[eid]["status"] = "finished"
             return True
 
-        # Fallback: Falls direct_url fehlt, aus .strm Datei lesen
+        # Fallback: Falls direct_url fehlt oder Proxy-URL ist, aus .strm Datei oder MVW abfragen
         url = entry.get("direct_url") or ""
-        if not url:
+        if not url or "/play/" in url:
             strm_file = base.with_suffix(".strm")
             if strm_file.exists():
                 try:
                     c = strm_file.read_text(encoding="utf-8").strip()
-                    if c.startswith("http"):
+                    if c.startswith("http") and "/play/" not in c:
                         url = c
                 except Exception:
                     pass
+
+        # Zweite Stufe: Live-Abfrage an MediathekViewWeb, falls URL immer noch fehlt oder tot ist
+        if not url or "/play/" in url:
+            try:
+                search_term = entry.get("title") or entry.get("show") or ""
+                if search_term:
+                    hits = query_mediathek(search_term, channel=entry.get("channel", ""), size=5)
+                    for h in hits:
+                        cand_url = pick_best_mvw_url(h)
+                        if cand_url and cand_url.startswith("http"):
+                            url = cand_url
+                            entry["direct_url"] = url
+                            break
+            except Exception as q_err:
+                print(f"[Live-Query URL Fallback Error] {q_err}")
 
         if not url:
             print(f"[Download Error] Keine URL für {title}")
@@ -1483,28 +1514,49 @@ def download_single_entry_mp4(entry: dict) -> bool:
 
 
 def download_file_stream_with_cb(url: str, dest: Path, title: str = "", callback=None) -> bool:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    temp_dest = dest.with_suffix(".part")
+    temp_dest.parent.mkdir(parents=True, exist_ok=True)
+
+    headers = {"User-Agent": USER_AGENT}
+    existing_bytes = 0
+    if temp_dest.exists():
+        existing_bytes = temp_dest.stat().st_size
+        if existing_bytes > 0:
+            headers["Range"] = f"bytes={existing_bytes}-"
+
     try:
-        with requests.get(url, headers={"User-Agent": USER_AGENT}, stream=True, timeout=30) as r:
-            r.raise_for_status()
-            total_size = int(r.headers.get("content-length", 0))
-            downloaded = 0
-            with open(dest, "wb") as f:
-                for chunk in r.iter_content(chunk_size=1024 * 1024):
-                    if cancel_requested.is_set():
-                        dest.unlink(missing_ok=True)
-                        return False
-                    if chunk:
-                        f.write(chunk)
-                        downloaded += len(chunk)
-                        if total_size > 0 and callback:
-                            pct = min(99, int((downloaded / total_size) * 100))
-                            callback(pct, downloaded / (1024 * 1024), total_size / (1024 * 1024))
-        if callback and total_size > 0:
-            callback(100, total_size / (1024 * 1024), total_size / (1024 * 1024))
-        return True
+        resp = requests.get(url, headers=headers, stream=True, timeout=30)
+        mode_write = "ab" if resp.status_code == 206 else "wb"
+        if resp.status_code != 206:
+            existing_bytes = 0
+
+        resp.raise_for_status()
+        content_len = int(resp.headers.get("content-length", 0))
+        total_size = existing_bytes + content_len if content_len > 0 else 0
+        downloaded = existing_bytes
+
+        with open(temp_dest, mode_write) as f:
+            for chunk in resp.iter_content(chunk_size=1024 * 1024):
+                if cancel_requested.is_set():
+                    return False
+                if chunk:
+                    f.write(chunk)
+                    downloaded += len(chunk)
+                    if total_size > 0 and callback:
+                        pct = min(99, int((downloaded / total_size) * 100))
+                        callback(pct, downloaded / (1024 * 1024), total_size / (1024 * 1024))
+
+        if temp_dest.exists() and temp_dest.stat().st_size > 10000:
+            if dest.exists():
+                dest.unlink(missing_ok=True)
+            temp_dest.rename(dest)
+            if callback and total_size > 0:
+                callback(100, total_size / (1024 * 1024), total_size / (1024 * 1024))
+            return True
+        return False
     except Exception as e:
-        print(f"[Download Stream Error] {url}: {e}")
-        dest.unlink(missing_ok=True)
+        print(f"[Download Stream Error] {title} ({url}): {e}")
         return False
 
 
@@ -1736,6 +1788,12 @@ def play_proxy(entry_id: str):
         headers={"Access-Control-Allow-Origin": "*"}
     )
 
+
+@app.post("/api/downloads/clear")
+def api_downloads_clear():
+    with downloads_lock:
+        active_downloads.clear()
+    return {"ok": True}
 
 @app.get("/api/progress")
 def get_progress():
@@ -2423,6 +2481,11 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
                     if latest_title and latest_title != topic:
                         meta_parts.append(f"Aktuell: <em>{html.escape(latest_title)}</em>")
                     meta_line = " &nbsp;|&nbsp; ".join(meta_parts)
+                    is_film_cand = (topic.lower() in ("filme", "spielfilme", "film", "kino", "fernsehfilm", "filme im ersten", "zdf spielfilm") or any((it.get("duration") or 0) > 3900 for it in items))
+                    sel_cat_filme = 'selected' if is_film_cand else ''
+                    sel_cat_serien = 'selected' if not is_film_cand else ''
+                    chk_is_movie = 'checked' if is_film_cand else ''
+                    chk_subscribe = 'checked' if not is_film_cand else ''
 
                     # Folgen-Vorschau generieren
                     ep_preview_rows = ""
@@ -2465,20 +2528,20 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
                         <input type="hidden" name="show_title" value="{html.escape(topic)}">
                         <input type="hidden" name="channel" value="{html.escape(chan)}">
                         <input type="hidden" name="raw_items" value="{html.escape(json.dumps(items))}">
-                        <select name="category">
+                        <select name="category" onchange="const f = this.closest('form'); if (this.value==='Filme') {{ f.querySelector('input[name=is_movie]').checked = true; f.querySelector('input[name=subscribe]').checked = false; }}">
+                          <option value="Filme" {sel_cat_filme}>📁 Spielfilme (Filme)</option>
+                          <option value="Serien" {sel_cat_serien}>📁 Serien & Drama</option>
+                          <option value="Krimis">📁 Krimi & Spannung</option>
+                          <option value="Dokus & Wissen">📁 Dokus & Wissen</option>
                           <option value="Nachrichten">📁 Nachrichten & Aktuelles</option>
                           <option value="Regional">📁 Regional- & Lokalnachrichten</option>
-                          <option value="Krimis">📁 Krimi & Spannung</option>
-                          <option value="Serien">📁 Serien & Drama</option>
                           <option value="Talk & Satire">📁 Talk & Satire</option>
-                          <option value="Dokus & Wissen">📁 Dokus & Wissen</option>
                           <option value="Reportagen">📁 Reportagen & Investigativ</option>
                           <option value="Magazine">📁 Magazine & Verbraucher</option>
                           <option value="Kochen & Genuss">📁 Kochen & Genuss</option>
                           <option value="Gesundheit">📁 Gesundheit & Medizin</option>
                           <option value="Reise & Heimat">📁 Reise & Heimat</option>
                           <option value="Kultur">📁 Kultur & Musik</option>
-                          <option value="Filme">📁 Spielfilme (Filme)</option>
                           <option value="Kinder">📁 Kinder & Familie</option>
                           <option value="Sport">📁 Sport & Highlights</option>
                         </select>
@@ -2486,8 +2549,8 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
                           <option value="strm">STRM (0 MB Stream)</option>
                           <option value="mp4">MP4-Download (Offline)</option>
                         </select>
-                        <label class="chk"><input type="checkbox" name="is_movie"> Spielfilm</label>
-                        <label class="chk"><input type="checkbox" name="subscribe" checked> Als Serie abonnieren</label>
+                        <label class="chk"><input type="checkbox" name="is_movie" {chk_is_movie}> Spielfilm</label>
+                        <label class="chk"><input type="checkbox" name="subscribe" {chk_subscribe}> Als Serie abonnieren</label>
                         <button type="submit" class="btn">Importieren</button>
                       </form>
                     </div>
@@ -2740,7 +2803,7 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
         <form id="cancelForm" method="post" action="/api/cancel?tab={tab}" style="margin:0;">
           <button type="submit" class="btn-danger-sm" style="padding:2px 8px; font-weight:600; font-size:0.75rem;">Abbrechen</button>
         </form>
-        <button type="button" onclick="document.getElementById('progressBox').style.display='none'" class="btn-sm" style="padding:2px 6px; font-size:0.75rem; background:#374151;" title="Schließen">✕</button>
+        <button type="button" onclick="dismissProgressBox()" class="btn-sm" style="padding:2px 6px; font-size:0.75rem; background:#374151;" title="Schließen">✕</button>
       </div>
     </div>
     <div class="bar-bg"><div id="progressFill" class="bar-fill"></div></div>
@@ -2983,6 +3046,7 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
 
   <script>
     function showInstantProgress(msg) {{
+      window.progressBoxDismissed = false;
       const box = document.getElementById('progressBox');
       if (box) {{
         box.style.display = 'block';
@@ -3002,12 +3066,31 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
         const dls = data.downloads || [];
         const qList = document.getElementById('downloadsQueueList');
 
+        // Update individual episode rows in table if present
+        dls.forEach(dl => {{
+          const rowBtn = document.getElementById('btn-dl-' + dl.id);
+          if (rowBtn) {{
+            if (dl.status === 'downloading') {{
+              rowBtn.disabled = true;
+              rowBtn.innerText = '⏳ ' + dl.percent + '%';
+            }} else if (dl.status === 'failed') {{
+              rowBtn.disabled = false;
+              rowBtn.innerText = '🔄 Wiederholen';
+              rowBtn.style.background = '#dc2626';
+            }} else if (dl.status === 'finished') {{
+              rowBtn.outerHTML = '<span class="badge ok" style="background:#065f46; color:#a7f3d0; font-weight:600; padding:3px 8px;">💾 Download (MP4)</span>';
+            }}
+          }}
+        }});
+
+        if (window.progressBoxDismissed) return;
+
         // Multi-Download Queue Rendering
         if (dls.length > 0) {{
           box.style.display = 'block';
           if (hideTimeout) {{ clearTimeout(hideTimeout); hideTimeout = null; }}
           qList.style.display = 'block';
-          let qHtml = '';
+          let qHtml = '<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;"><span class="muted" style="font-size:0.75rem;">Download-Warteschlange:</span><button type="button" onclick="clearDownloadsQueue()" style="background:none; border:none; color:#94a3b8; cursor:pointer; font-size:0.72rem;">✕ Liste leeren</button></div>';
           let activeCount = 0;
           dls.forEach(dl => {{
             const isFin = dl.status === 'finished';
@@ -3016,20 +3099,22 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
             const statusColor = isFin ? '#86efac' : (isFail ? '#f87171' : '#38bdf8');
             if (!isFin && !isFail) activeCount++;
 
-            qHtml += '<div style="margin-bottom:6px;">' +
+            const retryBtn = isFail ? ('<button type="button" class="btn-sm" style="background:#2563eb; padding:2px 6px; font-size:0.7rem; margin-left:6px;" onclick="retryDownload(\'' + dl.id + '\', \'' + (dl.title || '').replace(/'/g, "") + '\')">🔄 Wiederholen</button>') : '';
+
+            qHtml += '<div style="margin-bottom:8px; background:#1e2430; padding:6px; border-radius:4px;">' +
               '<div style="display:flex; justify-content:space-between; align-items:center;">' +
-                '<span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:200px; color:' + statusColor + ';">' + statusIcon + ' ' + dl.title + '</span>' +
-                '<span style="font-weight:600; color:' + statusColor + ';">' + dl.percent + '%</span>' +
+                '<span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:190px; color:' + statusColor + ';">' + statusIcon + ' ' + dl.title + '</span>' +
+                '<span><strong style="color:' + statusColor + ';">' + dl.percent + '%</strong>' + retryBtn + '</span>' +
               '</div>' +
-              '<div style="background:#1f2937; height:4px; border-radius:2px; margin-top:2px;">' +
+              '<div style="background:#111827; height:5px; border-radius:2px; margin-top:4px;">' +
                 '<div style="background:' + statusColor + '; height:100%; width:' + dl.percent + '%; transition:width 0.3s;"></div>' +
               '</div>' +
-              (dl.mb_total > 0 ? '<div style="font-size:0.75rem; color:#9ca3af; text-align:right;">' + dl.mb_done + ' / ' + dl.mb_total + ' MB</div>' : '') +
+              (dl.mb_total > 0 ? ('<div style="font-size:0.72rem; color:#9ca3af; text-align:right; margin-top:2px;">' + dl.mb_done + ' / ' + dl.mb_total + ' MB</div>') : '') +
             '</div>';
           }});
           qList.innerHTML = qHtml;
-          document.getElementById('progressText').innerText = 'Downloads aktiv (' + activeCount + ' parallel)...';
-          document.getElementById('progressFill').style.width = '100%';
+          document.getElementById('progressText').innerText = activeCount > 0 ? ('Downloads aktiv (' + activeCount + ' parallel)...') : 'Downloads abgeschlossen';
+          document.getElementById('progressFill').style.width = activeCount > 0 ? '75%' : '100%';
         }} else {{
           if (qList) qList.style.display = 'none';
           if (data.active) {{
@@ -3077,6 +3162,29 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
     
     // --- IN-PLACE FOLGE LÖSCHEN OHNE RELOAD ---
     
+    // --- PROGRESS BOX DISMISS & DOWNLOAD RETRY ---
+    window.progressBoxDismissed = false;
+
+    function dismissProgressBox() {{
+      window.progressBoxDismissed = true;
+      const box = document.getElementById('progressBox');
+      if (box) box.style.display = 'none';
+    }}
+
+    async function retryDownload(entryId, title) {{
+      window.progressBoxDismissed = false;
+      triggerSingleDownload(entryId, title);
+    }}
+
+    async function clearDownloadsQueue() {{
+      try {{
+        await fetch('/api/downloads/clear', {{method: 'POST'}});
+        const qList = document.getElementById('downloadsQueueList');
+        if (qList) qList.innerHTML = '';
+        dismissProgressBox();
+      }} catch (e) {{}}
+    }}
+
     // --- EPISODEN-BATCH-LOESCHEN ---
     function updateEpBatchToolbar(showSlug) {{
       const cbs = document.querySelectorAll('.ep-cb-' + showSlug + ':checked');
