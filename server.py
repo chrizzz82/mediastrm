@@ -715,20 +715,31 @@ def download_file_stream(url: str, dest: Path, title: str = "") -> bool:
             r.raise_for_status()
             total_size = int(r.headers.get("content-length", 0))
             downloaded = 0
+            last_bytes = 0
+            last_time = time.time()
+            speed_str = ""
             with open(dest, "wb") as f:
-                for chunk in r.iter_content(chunk_size=1024 * 1024):
+                for chunk in r.iter_content(chunk_size=512 * 1024):
                     if cancel_requested.is_set():
                         dest.unlink(missing_ok=True)
                         return False
                     if chunk:
                         f.write(chunk)
                         downloaded += len(chunk)
+                        now = time.time()
+                        dt = now - last_time
+                        if dt >= 0.5:
+                            speed_mb = ((downloaded - last_bytes) / (1024 * 1024)) / dt
+                            speed_str = f"{speed_mb:.1f} MB/s" if speed_mb >= 1.0 else f"{int(speed_mb * 1024)} KB/s"
+                            last_bytes = downloaded
+                            last_time = now
                         if total_size > 0:
                             pct = min(99, int((downloaded / total_size) * 100))
                             mb_done = downloaded / (1024 * 1024)
                             mb_total = total_size / (1024 * 1024)
-                            disp_title = (title[:32] + "...") if len(title) > 35 else title
-                            progress_state["current"] = f"Lade {disp_title}: {mb_done:.1f}/{mb_total:.1f} MB ({pct}%)"
+                            disp_title = (title[:30] + "...") if len(title) > 33 else title
+                            sp_info = f" • {speed_str}" if speed_str else ""
+                            progress_state["current"] = f"Lade {disp_title}: {mb_done:.1f}/{mb_total:.1f} MB ({pct}%{sp_info})"
                             progress_state["percent"] = pct
         return True
     except Exception as e:
@@ -1428,6 +1439,7 @@ def download_single_entry_mp4(entry: dict) -> bool:
             "percent": 0,
             "mb_done": 0.0,
             "mb_total": 0.0,
+            "speed": "",
             "status": "downloading"
         }
 
@@ -1481,12 +1493,19 @@ def download_single_entry_mp4(entry: dict) -> bool:
                 active_downloads[eid]["status"] = "failed"
             return False
 
-        def progress_cb(pct, done_mb, total_mb):
+        def progress_cb(pct, done_mb, total_mb, speed_mb_s=0.0):
             with downloads_lock:
                 if eid in active_downloads:
                     active_downloads[eid]["percent"] = pct
                     active_downloads[eid]["mb_done"] = round(done_mb, 1)
                     active_downloads[eid]["mb_total"] = round(total_mb, 1)
+                    if speed_mb_s >= 1.0:
+                        speed_str = f"{speed_mb_s:.1f} MB/s"
+                    elif speed_mb_s > 0:
+                        speed_str = f"{int(speed_mb_s * 1024)} KB/s"
+                    else:
+                        speed_str = ""
+                    active_downloads[eid]["speed"] = speed_str
 
         ok = download_file_stream_with_cb(url, mp4_file, title=title, callback=progress_cb)
         if ok:
@@ -1584,6 +1603,10 @@ def download_file_stream_with_cb(url: str, dest: Path, title: str = "", callback
         total_size = existing_bytes + content_len if content_len > 0 else 0
         downloaded = existing_bytes
 
+        last_bytes = downloaded
+        last_time = time.time()
+        speed_mb_s = 0.0
+
         with open(temp_dest, mode_write) as f:
             for chunk in resp.iter_content(chunk_size=512 * 1024):
                 if cancel_requested.is_set():
@@ -1591,12 +1614,19 @@ def download_file_stream_with_cb(url: str, dest: Path, title: str = "", callback
                 if chunk:
                     f.write(chunk)
                     downloaded += len(chunk)
+                    now = time.time()
+                    dt = now - last_time
+                    if dt >= 0.5:
+                        speed_mb_s = ((downloaded - last_bytes) / (1024 * 1024)) / dt
+                        last_bytes = downloaded
+                        last_time = now
+
                     if callback:
                         if total_size > 0:
                             pct = min(99, int((downloaded / total_size) * 100))
-                            callback(pct, downloaded / (1024 * 1024), total_size / (1024 * 1024))
+                            callback(pct, downloaded / (1024 * 1024), total_size / (1024 * 1024), speed_mb_s)
                         else:
-                            callback(50, downloaded / (1024 * 1024), 0.0)
+                            callback(50, downloaded / (1024 * 1024), 0.0, speed_mb_s)
 
         if temp_dest.exists() and temp_dest.stat().st_size > 10000:
             if dest.exists():
@@ -1628,11 +1658,16 @@ def run_show_download_all(show_name: str):
 
     try:
         st = load_state()
+        is_all_movies = (show_name in ("🎬 Spielfilme", "__movies__", "Spielfilme") or clean_target in ("spielfilme", "filme"))
         to_download = []
         for eid, entry in st.get("entries", {}).items():
-            e_show = re.sub(r"\s*\([^\)]+\)$", "", entry.get("show") or "").strip().lower()
-            if e_show == clean_target and entry.get("mode") != "mp4":
-                to_download.append(entry)
+            if is_all_movies:
+                if (entry.get("is_movie") or entry.get("category") == "Filme") and entry.get("mode") != "mp4":
+                    to_download.append(entry)
+            else:
+                e_show = re.sub(r"\s*\([^\)]+\)$", "", entry.get("show") or "").strip().lower()
+                if e_show == clean_target and entry.get("mode") != "mp4":
+                    to_download.append(entry)
 
         progress_state["total"] = len(to_download)
         if not to_download:
@@ -2125,9 +2160,10 @@ def run_delete_show_task(show_name: str, direct_dir: str = ""):
         clean_target = re.sub(r"\s*\([^\)]+\)$", "", show_name).strip().lower()
         safe_show = sanitize_filename(show_name).lower()
         clean_safe_show = sanitize_filename(clean_target).lower()
+        is_all_movies = (show_name in ("🎬 Spielfilme", "__movies__", "Spielfilme") or clean_target in ("spielfilme", "filme"))
 
         # Direktes Verzeichnis loeschen, falls uebergeben
-        if direct_dir:
+        if direct_dir and not is_all_movies:
             p_direct = Path(direct_dir)
             if p_direct.exists():
                 safe_remove_path(p_direct)
@@ -2141,10 +2177,13 @@ def run_delete_show_task(show_name: str, direct_dir: str = ""):
             e_base = entry.get("base_path", "")
             e_fp = entry.get("file_path", "")
 
-            # Treffer ueber Sendungsname ODER Pfaduebereinstimmung
-            is_match = (e_show in (clean_target, safe_show, clean_safe_show) or
-                        (direct_dir and direct_dir in e_base) or
-                        (clean_target in e_show or e_show in clean_target))
+            # Treffer ueber Sendungsname ODER Pfaduebereinstimmung ODER alle Spielfilme
+            if is_all_movies:
+                is_match = bool(entry.get("is_movie") or entry.get("category") == "Filme")
+            else:
+                is_match = (e_show in (clean_target, safe_show, clean_safe_show) or
+                            (direct_dir and direct_dir in e_base) or
+                            (clean_target in e_show or e_show in clean_target))
 
             if is_match:
                 removed_entries += 1
@@ -2288,10 +2327,15 @@ def api_export_hardlink(payload: dict):
 
     elif show_name:
         clean_target = re.sub(r"\s*\([^\)]+\)$", "", show_name).strip().lower()
+        is_all_movies = (show_name in ("🎬 Spielfilme", "__movies__", "Spielfilme") or clean_target in ("spielfilme", "filme"))
         count = 0
         for e in entries.values():
-            e_show = re.sub(r"\s*\([^\)]+\)$", "", e.get("show") or "").strip().lower()
-            if e_show == clean_target and e.get("mode") == "mp4":
+            if is_all_movies:
+                e_match = bool(e.get("is_movie") or e.get("category") == "Filme")
+            else:
+                e_show = re.sub(r"\s*\([^\)]+\)$", "", e.get("show") or "").strip().lower()
+                e_match = (e_show == clean_target)
+            if e_match and e.get("mode") == "mp4":
                 fp_str = e.get("file_path") or (str(Path(e["base_path"]).with_suffix(".mp4")) if e.get("base_path") else "")
                 if fp_str and Path(fp_str).exists():
                     src = Path(fp_str)
@@ -2421,14 +2465,26 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
         raw_show = e.get("show") or "Unbekannt"
         clean_show_title = re.sub(r"\s*\([^\)]+\)$", "", raw_show).strip() or raw_show.strip()
         prov = e.get("provider") or "Mediathek"
-        show_key = f"{prov.lower()}_{clean_show_title.lower()}"
+        is_mov = bool(e.get("is_movie") or e.get("category") == "Filme")
+
+        if is_mov:
+            show_key = f"{prov.lower()}__movies__"
+            title_display = "🎬 Spielfilme"
+            channel_display = "Filme"
+            cat_display = "Filme"
+        else:
+            show_key = f"{prov.lower()}_{clean_show_title.lower()}"
+            title_display = clean_show_title
+            channel_display = e.get("channel") or prov
+            cat_display = e.get("category") or "Serien"
 
         if show_key not in shows_map:
             shows_map[show_key] = {
-                "title": clean_show_title,
+                "title": title_display,
                 "provider": prov,
-                "channel": e.get("channel") or prov,
-                "category": e.get("category") or "Serien",
+                "channel": channel_display,
+                "category": cat_display,
+                "is_movie_group": is_mov,
                 "episodes": [],
                 "seen_episodes": set(),
                 "latest_added": e.get("added_at") or 0,
@@ -2436,7 +2492,7 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
                 "has_strm": False
             }
 
-        ep_norm = normalize_title(clean_show_title, e.get("title") or "")
+        ep_norm = normalize_title(title_display if not is_mov else "", e.get("title") or "")
         if ep_norm not in shows_map[show_key]["seen_episodes"]:
             shows_map[show_key]["seen_episodes"].add(ep_norm)
             shows_map[show_key]["episodes"].append(e)
@@ -2448,7 +2504,7 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
         else:
             shows_map[show_key]["has_strm"] = True
 
-    sorted_shows = sorted(shows_map.values(), key=lambda x: x["latest_added"], reverse=True)
+    sorted_shows = sorted(shows_map.values(), key=lambda x: (not x.get("is_movie_group", False), -x["latest_added"]))
     count_strm = sum(1 for e in entries if e.get("mode") != "mp4")
     count_mp4 = sum(1 for e in entries if e.get("mode") == "mp4")
 
@@ -2617,7 +2673,14 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
         s_title = s["title"]
         s_chan = s["channel"]
         s_cat = s.get("category", "Serien")
-        eps = sorted(s["episodes"], key=lambda x: x.get("title", ""))
+        is_movie_grp = s.get("is_movie_group", False)
+        item_label = "Filme" if is_movie_grp else "Folgen"
+        item_label_singular = "Film" if is_movie_grp else "Folge"
+
+        if is_movie_grp:
+            eps = sorted(s["episodes"], key=lambda x: (x.get("title") or "").lower())
+        else:
+            eps = sorted(s["episodes"], key=lambda x: x.get("title", ""))
         added_date = datetime.fromtimestamp(s["latest_added"]).strftime("%d.%m.%Y, %H:%M") if s["latest_added"] else "-"
 
         badges = [f'<span class="cat-pill">{html.escape(s.get("provider", "Mediathek"))}</span>']
@@ -2634,12 +2697,13 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
                 <input type="hidden" name="category" value="{html.escape(s_cat)}">
                 <button type="submit" class="btn-sm" style="background:#15803d;" title="Alle in der Mediathek verfügbaren Folgen dieser Sendung suchen und importieren">Alle Folgen laden</button>
             </form>
-        '''
+        ''' if not is_movie_grp else ""
 
+        dl_btn_label = f"Alle {item_label} als MP4 laden"
         download_all_btn = f'''
             <form method="post" action="/show/download-all" style="display:inline; margin-right:4px;">
                 <input type="hidden" name="show_name" value="{html.escape(s_title)}">
-                <button type="submit" class="btn-sm" style="background:#2563eb;" title="Alle Folgen als MP4 laden">Alle Folgen als MP4 laden</button>
+                <button type="submit" class="btn-sm" style="background:#2563eb;" title="{dl_btn_label}">{dl_btn_label}</button>
             </form>
         ''' if s["has_strm"] else ""
 
@@ -2649,15 +2713,16 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
             ep_mode = '<span class="badge ok" style="background:#065f46; color:#a7f3d0; font-weight:600; padding:3px 8px;">💾 Download (MP4 / Offline)</span>' if is_mp4 else '<span class="badge" style="background:#1e3a8a; color:#bfdbfe; font-weight:500; padding:3px 8px;">🌐 Stream (STRM / 0 MB)</span>'
             up_btn = f'''<button type="button" class="btn-sm" id="btn-dl-{ep['id']}" style="background:#2563eb; padding:3px 8px;" onclick="triggerSingleDownload(\'{ep['id']}\', \'{html.escape(ep.get('title') or '')}\')">⬇️ Als MP4 laden</button>''' if not is_mp4 else ""
             export_btn = f'''<button type="button" class="btn-sm" style="background:#059669; padding:3px 8px; font-size:0.78rem;" onclick="exportSingleHardlink(\'{ep['id']}\', \'{html.escape(ep.get('title') or '')}\')" title="Hardlink in Export-Ordner erstellen (0 MB Speicherplatz)">🔗 Exportieren</button>''' if is_mp4 else ""
-            del_btn = f'''<button type="button" class="btn-danger-sm" onclick="deleteSingleEpisode(event, \'{ep['id']}\')" title="Diese einzelne Folge von der Festplatte löschen">🗑️ Löschen</button>'''
+            del_btn = f'''<button type="button" class="btn-danger-sm" onclick="deleteSingleEpisode(event, \'{ep['id']}\')" title="Diesen {item_label_singular} von der Festplatte löschen">🗑️ Löschen</button>'''
+            date_col = f"{html.escape(ep.get('channel') or '')} • {html.escape(ep.get('aired') or '-')}" if is_movie_grp else html.escape(ep.get('aired') or '-')
             ep_rows += f'''
                 <tr id="ep-row-{ep['id']}">
                     <td style="width:24px; text-align:center;">
                         <input type="checkbox" class="ep-batch-cb" value="{ep['id']}" onchange="onEpisodeCheckChange(this)" style="cursor:pointer; transform:scale(1.15);">
                     </td>
-                    <td style="font-size:0.9rem;">{html.escape(ep.get('title') or 'Unbenannt')}</td>
+                    <td style="font-size:0.9rem;"><strong>{html.escape(ep.get('title') or 'Unbenannt')}</strong></td>
                     <td>{ep_mode}</td>
-                    <td class="muted" style="font-size:0.85rem;">{html.escape(ep.get('aired') or '-')}</td>
+                    <td class="muted" style="font-size:0.85rem;">{date_col}</td>
                     <td style="text-align:right;">{up_btn} {export_btn} {del_btn}</td>
                 </tr>
             '''
@@ -2672,15 +2737,19 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
                 show_folder_path = str(p_par.parent if p_par.name.startswith("Season ") else p_par)
 
         card_mode = "both" if (s["has_strm"] and s["has_mp4"]) else ("mp4" if s["has_mp4"] else "strm")
+        export_label = f"🔗 Alle {item_label} exportieren"
         export_show_btn = f'''
-            <button type="button" class="btn-sm" style="background:#059669; padding:5px 9px;" onclick="exportShowHardlink(\'{html.escape(s_title)}\')" title="Alle MP4-Folgen dieser Sendung per Hardlink in den Export-Ordner verlinken (0 MB)">🔗 Exportieren</button>
+            <button type="button" class="btn-sm" style="background:#059669; padding:5px 9px;" onclick="exportShowHardlink(\'{html.escape(s_title)}\')" title="{export_label}">{export_label}</button>
         ''' if s["has_mp4"] else ""
 
+        del_show_title = f"🗑️ Alle {item_label} löschen" if is_movie_grp else "🗑️ Sendung & alle Dateien löschen"
+        card_border_style = 'border-left: 4px solid #f59e0b;' if is_movie_grp else ''
+
         shows_cards_html += f'''
-        <div class="card show-card" data-mode="{card_mode}" style="margin-bottom:12px;">
+        <div class="card show-card" data-mode="{card_mode}" style="margin-bottom:12px; {card_border_style}">
             <div class="card-head">
                 <div style="display:flex; align-items:center; flex-wrap:wrap; gap:6px;">
-                    <input type="checkbox" class="show-batch-cb" value="{html.escape(s_title)}" data-dir="{html.escape(show_folder_path)}" onchange="updateBatchToolbar()" title="Sendung auswählen" style="margin-right:4px; transform:scale(1.15); cursor:pointer;">
+                    <input type="checkbox" class="show-batch-cb" value="{html.escape(s_title)}" data-dir="{html.escape(show_folder_path)}" onchange="updateBatchToolbar()" title="{s_title} auswählen" style="margin-right:4px; transform:scale(1.15); cursor:pointer;">
                     <strong style="font-size:1.05rem;">{html.escape(s_title)}</strong>
                     <span class="badge">{html.escape(s_chan)}</span>
                     <span class="cat-pill">{html.escape(s_cat)}</span>
@@ -2690,16 +2759,16 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
                 </div>
                 <div style="display:flex; align-items:center; gap:4px; flex-wrap:wrap;">
                     {fetch_all_btn} {download_all_btn} {export_show_btn}
-                    <button type="button" class="btn-danger-sm" style="background:#dc2626; padding:5px 10px; font-weight:600;" onclick="deleteSingleShow(event, \'{html.escape(s_title, quote=True)}\', \'{html.escape(show_folder_path, quote=True)}\')" title="Löscht die gesamte Sendung, alle Staffeln und Dateien von der Festplatte">🗑️ Sendung & alle Dateien löschen</button>
+                    <button type="button" class="btn-danger-sm" style="background:#dc2626; padding:5px 10px; font-weight:600;" onclick="deleteSingleShow(event, \'{html.escape(s_title, quote=True)}\', \'{html.escape(show_folder_path, quote=True)}\')" title="{del_show_title}">{del_show_title}</button>
                 </div>
             </div>
             <details style="margin-top:8px;" class="show-ep-details">
-                <summary class="muted" style="cursor:pointer; font-size:0.85rem; font-weight:500;">Folgen anzeigen ({len(eps)}) ▾</summary>
+                <summary class="muted" style="cursor:pointer; font-size:0.85rem; font-weight:500;">{item_label} anzeigen ({len(eps)}) ▾</summary>
                 <div style="display:flex; justify-content:space-between; align-items:center; margin:8px 0 4px 0; background:#161922; padding:6px 10px; border-radius:5px;">
                     <label class="chk" style="font-size:0.82rem; cursor:pointer;">
-                        <input type="checkbox" class="select-all-eps-cb" onchange="toggleSelectAllEpisodes(this)"> Alle Folgen auswählen
+                        <input type="checkbox" class="select-all-eps-cb" onchange="toggleSelectAllEpisodes(this)"> Alle {item_label} auswählen
                     </label>
-                    <button type="button" class="btn-danger-sm ep-batch-delete-btn" style="display:none; font-weight:600; padding:4px 10px;" onclick="batchDeleteSelectedEpisodes(this)">🗑️ Ausgewählte Folgen löschen</button>
+                    <button type="button" class="btn-danger-sm ep-batch-delete-btn" style="display:none; font-weight:600; padding:4px 10px;" onclick="batchDeleteSelectedEpisodes(this)">🗑️ Ausgewählte {item_label} löschen</button>
                 </div>
                 <table style="margin-top:4px; width:100%;">
                     <thead>
@@ -2707,7 +2776,7 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
                             <th style="width:24px;"></th>
                             <th>Titel</th>
                             <th>Modus</th>
-                            <th>Datum</th>
+                            <th>{'Sender / Datum' if is_movie_grp else 'Datum'}</th>
                             <th style="text-align:right;">Aktion</th>
                         </tr>
                     </thead>
@@ -3127,7 +3196,8 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
           if (rowBtn) {{
             if (dl.status === 'downloading') {{
               rowBtn.disabled = true;
-              rowBtn.innerText = '⏳ ' + dl.percent + '%';
+              const spd = dl.speed ? ' (' + dl.speed + ')' : '';
+              rowBtn.innerText = '⏳ ' + dl.percent + '%' + spd;
             }} else if (dl.status === 'failed') {{
               rowBtn.disabled = false;
               rowBtn.innerText = '🔄 Wiederholen';
@@ -3155,16 +3225,17 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
             if (!isFin && !isFail) activeCount++;
 
             const retryBtn = isFail ? ('<button type="button" class="btn-sm" style="background:#2563eb; padding:2px 6px; font-size:0.7rem; margin-left:6px;" data-id="' + dl.id + '" data-title="' + encodeURIComponent(dl.title || '') + '" onclick="retryDownloadFromBtn(this)">🔄 Wiederholen</button>') : '';
+            const spdBadge = (!isFin && !isFail && dl.speed) ? (' <span style="background:#0f172a; border:1px solid #0284c7; color:#38bdf8; font-size:0.7rem; font-weight:600; padding:1px 5px; border-radius:3px; margin-left:6px;">⚡ ' + dl.speed + '</span>') : '';
 
             qHtml += '<div style="margin-bottom:8px; background:#1e2430; padding:6px; border-radius:4px;">' +
               '<div style="display:flex; justify-content:space-between; align-items:center;">' +
-                '<span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:190px; color:' + statusColor + ';">' + statusIcon + ' ' + (dl.title || '') + '</span>' +
-                '<span><strong style="color:' + statusColor + ';">' + dl.percent + '%</strong>' + retryBtn + '</span>' +
+                '<span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:170px; color:' + statusColor + ';">' + statusIcon + ' ' + (dl.title || '') + '</span>' +
+                '<span><strong style="color:' + statusColor + ';">' + dl.percent + '%</strong>' + spdBadge + retryBtn + '</span>' +
               '</div>' +
               '<div style="background:#111827; height:5px; border-radius:2px; margin-top:4px;">' +
                 '<div style="background:' + statusColor + '; height:100%; width:' + dl.percent + '%; transition:width 0.3s;"></div>' +
               '</div>' +
-              (dl.mb_total > 0 ? ('<div style="font-size:0.72rem; color:#9ca3af; text-align:right; margin-top:2px;">' + dl.mb_done + ' / ' + dl.mb_total + ' MB</div>') : '') +
+              (dl.mb_total > 0 ? ('<div style="font-size:0.72rem; color:#9ca3af; display:flex; justify-content:space-between; margin-top:2px;"><span>' + (!isFin && !isFail && dl.speed ? ('⚡ ' + dl.speed) : '') + '</span><span>' + dl.mb_done + ' / ' + dl.mb_total + ' MB</span></div>') : '') +
             '</div>';
           }});
           qList.innerHTML = qHtml;
@@ -3240,7 +3311,11 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
     async function deleteSingleShow(event, showName, dirPath) {{
       event.preventDefault();
       event.stopPropagation();
-      if (!confirm('Möchtest du die gesamte Sendung "' + showName + '" und ALLE zugehörigen Dateien unwiderruflich von der Festplatte löschen?')) return;
+      const isMov = (showName === '🎬 Spielfilme' || showName === 'Spielfilme');
+      const confirmPrompt = isMov
+        ? 'Möchtest du wirklich ALLE Spielfilme und zugehörigen Dateien von der Festplatte löschen?'
+        : 'Möchtest du die gesamte Sendung "' + showName + '" und ALLE zugehörigen Dateien unwiderruflich von der Festplatte löschen?';
+      if (!confirm(confirmPrompt)) return;
       const btn = event.target;
       const card = btn.closest('.card');
       btn.disabled = true;
@@ -3343,7 +3418,10 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
             const badge = card.querySelector('.ep-count-badge');
             if (badge) badge.innerText = remaining;
             const sum = details.querySelector('summary');
-            if (sum) sum.innerText = 'Folgen anzeigen (' + remaining + ') ▾';
+            if (sum) {{
+              const label = sum.innerText.includes("Filme") ? "Filme anzeigen (" : "Folgen anzeigen (";
+              sum.innerText = label + remaining + ') ▾';
+            }}
             if (remaining === 0) {{
               card.remove();
               updateVisibleCount();
@@ -3394,7 +3472,10 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
               if (count > 1) {{
                 badge.innerText = (count - 1);
                 const sum = card.querySelector("summary");
-                if (sum) sum.innerText = "Folgen anzeigen (" + (count - 1) + ") ▾";
+                if (sum) {{
+                  const label = sum.innerText.includes("Filme") ? "Filme anzeigen (" : "Folgen anzeigen (";
+                  sum.innerText = label + (count - 1) + ") ▾";
+                }}
               }} else {{
                 card.remove();
                 updateVisibleCount();
