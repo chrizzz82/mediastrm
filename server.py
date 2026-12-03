@@ -687,15 +687,116 @@ def write_episode_nfo(
     nfo_path.write_text(xml, encoding="utf-8")
 
 
+
+def extract_movie_production_year(movie_title: str, description: str) -> str:
+    """
+    Ermittelt das echte Produktionsjahr eines Spielfilms (z. B. 2006 bei Casino Royale).
+    Ignoriert Mediathek-Verfallsdaten und Sendedaten (wie 2026).
+    Gibt leer ("") zurueck, falls kein gesichertes Produktionsjahr auffindbar ist.
+    """
+    # 1. Jahr in Klammern im Titel selbst (z. B. "Casino Royale (2006)")
+    m_title = re.search(r'\((19\d\d|20[0-2]\d)\)', movie_title)
+    if m_title:
+        return m_title.group(1)
+
+    desc = description or ""
+    # 2. Ausstrahlung/Verfuegbarkeit/Gueltigkeit aus der Beschreibung bereinigen
+    clean_desc = re.sub(r'(?i)(?:verf\u00fcgbar\s+bis|g\u00fcltig\s+bis|online\s+bis|sendung\s+vom|ausstrahlung\s+am|stand\s+vom|sendedatum|abrufbar\s+bis)\s*[:\s]*\d{1,2}\.\d{1,2}\.(?:19\d\d|20\d\d)', '', desc)
+    clean_desc = re.sub(r'\b\d{1,2}\.\d{1,2}\.(?:19\d\d|20\d\d)\b', '', clean_desc)
+
+    # 3. Typische Produktionslaender mit Jahr: "GB/USA 2006", "Gro\u00dfbritannien/USA 2006", "Deutschland 2018"
+    m_country = re.search(r'\b(?:USA|GB|UK|Deutschland|Frankreich|Italien|Spanien|\u00d6sterreich|Schweiz|Kanada|Australien|Japan|D/|GB/|USA/)[A-Za-z/]*\s+(19\d\d|20[0-2]\d)\b', clean_desc)
+    if m_country:
+        return m_country.group(1)
+
+    # 4. Explizite Bezeichnungen: "Produktionsjahr: 2006", "Herstellungsjahr 2006", "aus dem Jahr 2006"
+    m_year_label = re.search(r'(?i)\b(?:Produktionsjahr|Herstellungsjahr|aus dem Jahr|gedreht)\s*[:\s]\s*(\b(?:19\d\d|20[0-2]\d)\b)', clean_desc)
+    if m_year_label:
+        return m_year_label.group(1)
+
+    # 5. Genre-Muster: "Spielfilm GB 2006", "Fernsehfilm Deutschland 2015"
+    m_genre = re.search(r'(?i)\b(?:Spielfilm|Kinofilm|Fernsehfilm|Drama|Kom\u00f6die|Thriller|Krimi|Actionfilm)\b[^.\n]{0,60}?\b(19\d\d|20[0-2]\d)\b', clean_desc)
+    if m_genre:
+        return m_genre.group(1)
+
+    # 6. Jahr in runden Klammern im Text: "(2006)"
+    m_paren = re.search(r'\((19\d\d|20[0-2]\d)\)', clean_desc)
+    if m_paren:
+        return m_paren.group(1)
+
+    return ""
+
+
+def export_companion_files(src: Path, dst: Path):
+    """
+    Erstellt Hardlinks fuer Metadaten (.nfo), Cover (poster.jpg) und Untertitel (.srt/.vtt)
+    neben der exportierten MP4-Datei.
+    """
+    # 1. NFO
+    src_nfo = src.with_suffix(".nfo")
+    if src_nfo.exists():
+        dst_nfo = dst.with_suffix(".nfo")
+        if not dst_nfo.exists():
+            try:
+                os.link(src_nfo, dst_nfo)
+            except OSError:
+                try:
+                    os.symlink(src_nfo, dst_nfo)
+                except Exception:
+                    pass
+
+    # 2. Untertitel
+    for sub_ext in (".de.srt", ".de.vtt"):
+        src_sub = src.with_suffix(sub_ext)
+        if src_sub.exists():
+            dst_sub = dst.with_suffix(sub_ext)
+            if not dst_sub.exists():
+                try:
+                    os.link(src_sub, dst_sub)
+                except OSError:
+                    try:
+                        os.symlink(src_sub, dst_sub)
+                    except Exception:
+                        pass
+
+    # 3. Poster / Cover / Thumbnails
+    for art_name in ("poster.jpg", "cover.jpg", "folder.jpg"):
+        src_art = src.parent / art_name
+        if src_art.exists():
+            dst_art = dst.parent / art_name
+            if not dst_art.exists():
+                try:
+                    os.link(src_art, dst_art)
+                except OSError:
+                    try:
+                        os.symlink(src_art, dst_art)
+                    except Exception:
+                        pass
+
+    src_thumb = src.with_name(src.stem + "-thumb.jpg")
+    if src_thumb.exists():
+        dst_thumb = dst.with_name(dst.stem + "-thumb.jpg")
+        if not dst_thumb.exists():
+            try:
+                os.link(src_thumb, dst_thumb)
+            except OSError:
+                try:
+                    os.symlink(src_thumb, dst_thumb)
+                except Exception:
+                    pass
+
+
 def write_movie_nfo(
     nfo_path: Path,
     title: str,
     plot: str,
     aired: str,
     studio: str,
-    runtime_min: int
+    runtime_min: int,
+    year: str = ""
 ):
-    year = aired[:4] if len(aired) >= 4 else ""
+    if not year and len(aired) >= 4:
+        year = aired[:4] if aired[:4] not in ("2025", "2026", "2027") else ""
     xml = f"""<?xml version="1.0" encoding="utf-8" standalone="yes"?>
 <movie>
   <title>{xml_escape(title)}</title>
@@ -946,6 +1047,40 @@ def reconcile_state_with_disk():
         bp_str = e.get("base_path", "")
         fp = Path(fp_str) if fp_str else None
         bp = Path(bp_str) if bp_str else None
+
+        # Automatische Bereinigung von irrtuemlichen Fake-(2026)-Filmordnern
+        if (e.get("is_movie") or e.get("category") == "Filme") and bp:
+            raw_title = e.get("title", "")
+            if raw_title.endswith(" (2026)"):
+                e["title"] = raw_title[:-7].strip()
+                changed = True
+            raw_show = e.get("show", "")
+            if raw_show.endswith(" (2026)"):
+                e["show"] = raw_show[:-7].strip()
+                changed = True
+
+            if bp.parent.exists() and bp.parent.name.endswith(" (2026)"):
+                old_folder = bp.parent
+                new_folder_name = old_folder.name[:-7].strip()
+                new_folder = old_folder.parent / new_folder_name
+                try:
+                    if not new_folder.exists():
+                        old_folder.rename(new_folder)
+                    new_base_name = bp.name.replace(" (2026)", "")
+                    new_bp = new_folder / new_base_name
+                    for f in list(new_folder.glob(f"{bp.stem}*")):
+                        new_f = new_folder / f.name.replace(" (2026)", "")
+                        if f != new_f and not new_f.exists():
+                            f.rename(new_f)
+                    bp = new_bp
+                    bp_str = str(new_bp)
+                    e["base_path"] = bp_str
+                    if e.get("file_path"):
+                        e["file_path"] = str(new_bp.with_suffix(Path(e["file_path"]).suffix))
+                        fp = Path(e["file_path"])
+                    changed = True
+                except Exception as ren_err:
+                    print(f"[Auto-Fix 2026 Error] {ren_err}")
 
         # 1. Echte MP4 Datei-Pruefung
         mp4_found = False
@@ -1216,8 +1351,7 @@ def import_mediathek_items(
 
                 ts = it.get("timestamp") or 0
                 aired = datetime.fromtimestamp(ts).strftime("%Y-%m-%d") if ts else ""
-                year_match = re.search(r'\b(19\d\d|20\d\d)\b', movie_title + " " + (it.get("description") or ""))
-                year = year_match.group(1) if year_match else (aired[:4] if aired else "")
+                year = extract_movie_production_year(movie_title, it.get("description") or "")
                 duration_min = max(1, int((it.get("duration") or 0) / 60))
 
                 clean_title_no_year = re.sub(r'\s*\(\d{4}\)$', '', movie_title).strip()
@@ -1261,7 +1395,8 @@ def import_mediathek_items(
                     plot=it.get("description", ""),
                     aired=aired,
                     studio=channel or it.get("channel", "Mediathek"),
-                    runtime_min=duration_min
+                    runtime_min=duration_min,
+                    year=year
                 )
                 download_subtitle(it.get("url_subtitle", ""), base_path)
 
@@ -2320,9 +2455,33 @@ def api_export_hardlink(payload: dict):
         if fp_str and Path(fp_str).exists():
             src = Path(fp_str)
             cat = sanitize_filename(e.get("category", "Filme"))
-            dst = export_root / cat / src.name
-            res = export_file_hardlink(src, dst)
-            return res
+            is_mov = bool(e.get("is_movie") or cat == "Filme")
+
+            if is_mov:
+                # Jeder Spielfilm bekommt seinen eigenen Unterordner im Export
+                raw_stem = src.stem
+                clean_title = re.sub(r'\s*\(2026\)$', '', raw_stem).strip()
+                parent_name = src.parent.name
+                if parent_name not in ("Filme", "media", "Export", ""):
+                    m_dir = re.sub(r'\s*\(2026\)$', '', parent_name).strip()
+                else:
+                    m_dir = clean_title
+
+                target_movie_dir = export_root / "Filme" / sanitize_filename(m_dir)
+                dst_file = target_movie_dir / f"{sanitize_filename(clean_title)}.mp4"
+                res = export_file_hardlink(src, dst_file)
+                if res["ok"]:
+                    export_companion_files(src, dst_file)
+                return res
+            else:
+                show_title = sanitize_filename(e.get("show") or "Serie")
+                season_dir = src.parent.name if src.parent.name.startswith("Season ") else ""
+                target_dir = export_root / cat / show_title / season_dir if season_dir else export_root / cat / show_title
+                dst_file = target_dir / src.name
+                res = export_file_hardlink(src, dst_file)
+                if res["ok"]:
+                    export_companion_files(src, dst_file)
+                return res
         return {"ok": False, "msg": "MP4-Datei nicht auf Festplatte gefunden."}
 
     elif show_name:
@@ -2335,19 +2494,36 @@ def api_export_hardlink(payload: dict):
             else:
                 e_show = re.sub(r"\s*\([^\)]+\)$", "", e.get("show") or "").strip().lower()
                 e_match = (e_show == clean_target)
+
             if e_match and e.get("mode") == "mp4":
                 fp_str = e.get("file_path") or (str(Path(e["base_path"]).with_suffix(".mp4")) if e.get("base_path") else "")
                 if fp_str and Path(fp_str).exists():
                     src = Path(fp_str)
                     cat = sanitize_filename(e.get("category", "Serien"))
-                    s_dir = sanitize_filename(show_name)
-                    dst = export_root / cat / s_dir / src.name
-                    res = export_file_hardlink(src, dst)
+                    if is_all_movies or e.get("is_movie") or cat == "Filme":
+                        raw_stem = src.stem
+                        clean_title = re.sub(r'\s*\(2026\)$', '', raw_stem).strip()
+                        parent_name = src.parent.name
+                        if parent_name not in ("Filme", "media", "Export", ""):
+                            m_dir = re.sub(r'\s*\(2026\)$', '', parent_name).strip()
+                        else:
+                            m_dir = clean_title
+                        target_movie_dir = export_root / "Filme" / sanitize_filename(m_dir)
+                        dst_file = target_movie_dir / f"{sanitize_filename(clean_title)}.mp4"
+                    else:
+                        s_dir = sanitize_filename(e.get("show") or show_name)
+                        season_dir = src.parent.name if src.parent.name.startswith("Season ") else ""
+                        target_dir = export_root / cat / s_dir / season_dir if season_dir else export_root / cat / s_dir
+                        dst_file = target_dir / src.name
+
+                    res = export_file_hardlink(src, dst_file)
                     if res["ok"]:
                         count += 1
+                        export_companion_files(src, dst_file)
         if count > 0:
-            return {"ok": True, "msg": f"{count} Folgen von '{show_name}' per Hardlink nach {export_root.name} exportiert."}
-        return {"ok": False, "msg": "Keine heruntergeladenen MP4-Dateien für diese Sendung gefunden."}
+            label = "Spielfilme (in eigene Filmordner)" if is_all_movies else f"Folgen von '{show_name}'"
+            return {"ok": True, "msg": f"{count} {label} per Hardlink nach {export_root.name} exportiert."}
+        return {"ok": False, "msg": "Keine heruntergeladenen MP4-Dateien gefunden."}
 
     return {"ok": False, "msg": "Ungültige Anfrage."}
 
