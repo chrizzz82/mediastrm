@@ -1,5 +1,6 @@
 import urllib.parse
 import os
+import base64
 import re
 import json
 import time
@@ -868,11 +869,14 @@ def query_oerr_discover(query: str = "Spielfilm", limit: int = 24) -> List[dict]
         ts = r.get("timestamp") or 0
         aired = datetime.fromtimestamp(ts).strftime("%d.%m.%Y") if ts else ""
 
-        thumb = r.get("url_website") or ""
         desc = r.get("description") or ""
-        m_img = re.search(r'(https?://[^\s"\'>]+\.(?:jpg|jpeg|png))', desc)
+        m_img = re.search(r'(https?://[^\s"\'>]+\.(?:jpg|jpeg|png|webp))', desc)
         if m_img:
             thumb = m_img.group(1)
+        elif r.get("url_website"):
+            thumb = f"/api/oerr-cover?url={urllib.parse.quote(r.get('url_website'))}"
+        else:
+            thumb = ""
 
         year = extract_movie_production_year(clean_t, desc)
 
@@ -1732,6 +1736,51 @@ def import_mediathek_items(
         progress_state["active"] = False
 
 
+
+def run_ytdlp_with_progress(cmd: list, eid: str, title: str) -> bool:
+    """
+    Fuehrt yt-dlp aus und liest stdout zeilenweise fuer Live-Prozent, Geschwindigkeit und MB.
+    """
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1
+        )
+        with procs_lock:
+            active_procs.append(proc)
+
+        pct_regex = re.compile(r'\[download\]\s+([\d\.]+)%\s+of\s+~?\s*([\d\.]+\w+)\s+at\s+([\d\.]+\w+/s)')
+
+        for line in proc.stdout:
+            if cancel_requested.is_set():
+                proc.terminate()
+                return False
+            m = pct_regex.search(line)
+            if m:
+                try:
+                    pct = min(99, int(float(m.group(1))))
+                    spd_str = m.group(3)
+                    with downloads_lock:
+                        if eid in active_downloads:
+                            active_downloads[eid]["percent"] = pct
+                            active_downloads[eid]["speed"] = spd_str
+                except Exception:
+                    pass
+
+        proc.wait(timeout=30)
+        with procs_lock:
+            if proc in active_procs:
+                active_procs.remove(proc)
+
+        return proc.returncode == 0
+    except Exception as e:
+        print(f"[yt-dlp Progress Error] {title}: {e}")
+        return False
+
+
 def download_single_entry_mp4(entry: dict) -> bool:
     eid = entry.get("id") or make_entry_id(entry.get("title", "ep"))
     title = entry.get("title", "Video")
@@ -1795,14 +1844,15 @@ def download_single_entry_mp4(entry: dict) -> bool:
             try:
                 dl_cmd = [
                     "yt-dlp",
+                    "--newline",
+                    "--no-warnings",
                     "-f", "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
                     "--merge-output-format", "mp4",
-                    "--no-warnings",
                     "-o", str(mp4_file),
                     page_url
                 ]
-                res = subprocess.run(dl_cmd, capture_output=True, text=True, timeout=1800)
-                if mp4_file.exists() and mp4_file.stat().st_size > 10000:
+                ok_yt = run_ytdlp_with_progress(dl_cmd, eid, title)
+                if ok_yt and mp4_file.exists() and mp4_file.stat().st_size > 10000:
                     base.with_suffix(".strm").unlink(missing_ok=True)
                     entry["mode"] = "mp4"
                     entry["file_path"] = str(mp4_file)
@@ -1816,8 +1866,15 @@ def download_single_entry_mp4(entry: dict) -> bool:
                         active_downloads[eid]["status"] = "finished"
                     trigger_media_servers_refresh(load_config())
                     return True
+                else:
+                    with downloads_lock:
+                        active_downloads[eid]["status"] = "failed"
+                    return False
             except Exception as dl_y_err:
                 print(f"[yt-dlp Download Error] {dl_y_err}")
+                with downloads_lock:
+                    active_downloads[eid]["status"] = "failed"
+                return False
 
         if not url:
             print(f"[Download Error] Keine URL für {title}")
@@ -1869,25 +1926,37 @@ def download_file_stream_with_cb(url: str, dest: Path, title: str = "", callback
     temp_dest = dest.with_suffix(".part")
     temp_dest.parent.mkdir(parents=True, exist_ok=True)
 
-    # 1. Spezialbehandlung fuer HLS-Playlists (.m3u8)
+    # 1. Spezialbehandlung fuer HLS-Playlists (.m3u8) via yt-dlp mit Live-Fortschritt
     if ".m3u8" in url.lower():
         try:
             cmd = [
-                "ffmpeg", "-y",
-                "-headers", f"User-Agent: {USER_AGENT}\r\n",
-                "-i", url,
-                "-c", "copy",
-                "-bsf:a", "aac_adtstoasc",
-                str(dest)
+                "yt-dlp",
+                "--newline",
+                "--no-warnings",
+                "-o", str(dest),
+                url
             ]
-            res = run_tracked_cmd(cmd, timeout=7200)
+            res = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+            pct_regex = re.compile(r'\[download\]\s+([\d\.]+)%')
+            for line in res.stdout:
+                if cancel_requested.is_set():
+                    res.terminate()
+                    return False
+                m = pct_regex.search(line)
+                if m and callback:
+                    try:
+                        p = min(99, int(float(m.group(1))))
+                        callback(p, 0.0, 0.0, 0.0)
+                    except Exception:
+                        pass
+            res.wait(timeout=3600)
             if res.returncode == 0 and dest.exists() and dest.stat().st_size > 10000:
                 if callback:
                     mb = dest.stat().st_size / (1024 * 1024)
                     callback(100, mb, mb)
                 return True
         except Exception as ffmpeg_err:
-            print(f"[FFmpeg M3U8 Error] {ffmpeg_err}")
+            print(f"[yt-dlp M3U8 Error] {ffmpeg_err}")
         return False
 
     # 2. Direkter MP4-Stream mit HTTP-Range Resume Support
@@ -1954,11 +2023,14 @@ def download_file_stream_with_cb(url: str, dest: Path, title: str = "", callback
                         last_time = now
 
                     if callback:
+                        mb_done = downloaded / (1024 * 1024)
                         if total_size > 0:
                             pct = min(99, int((downloaded / total_size) * 100))
-                            callback(pct, downloaded / (1024 * 1024), total_size / (1024 * 1024), speed_mb_s)
+                            callback(pct, mb_done, total_size / (1024 * 1024), speed_mb_s)
                         else:
-                            callback(50, downloaded / (1024 * 1024), 0.0, speed_mb_s)
+                            # Schaetzung bei Chunked Stream (z. B. 1000 MB Normgroesse)
+                            sim_pct = min(95, max(1, int((mb_done / 1200.0) * 100)))
+                            callback(sim_pct, mb_done, 0.0, speed_mb_s)
 
         if temp_dest.exists() and temp_dest.stat().st_size > 10000:
             if dest.exists():
@@ -2671,6 +2743,38 @@ def api_delete_shows_batch(payload: dict):
 
 
 
+
+oerr_cover_cache: Dict[str, str] = {}
+
+@app.get("/api/oerr-cover")
+def get_oerr_cover(url: str):
+    if not url:
+        raise HTTPException(status_code=404, detail="Keine URL angegeben")
+    if url in oerr_cover_cache:
+        img_url = oerr_cover_cache[url]
+        if img_url:
+            return RedirectResponse(img_url, status_code=302)
+        raise HTTPException(status_code=404, detail="Kein Bild gefunden")
+
+    try:
+        r = requests.get(url, timeout=6, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"})
+        if r.ok:
+            m = re.search(
+                r"""<meta[^>]+(?:property=["']og:image["'][^>]+content=["']([^"']+)["']|content=["']([^"']+)["'][^>]+property=["']og:image["'])""",
+                r.text,
+                re.IGNORECASE
+            )
+            img_url = (m.group(1) or m.group(2)) if m else ""
+            if img_url and img_url.startswith("http"):
+                oerr_cover_cache[url] = img_url
+                return RedirectResponse(img_url, status_code=302)
+    except Exception as e:
+        print(f"[Cover Fetch Error] {url}: {e}")
+
+    oerr_cover_cache[url] = ""
+    raise HTTPException(status_code=404, detail="Cover nicht gefunden")
+
+
 @app.post("/api/import-discover")
 def api_import_discover(payload: dict):
     source = payload.get("source", "oerr")
@@ -2695,18 +2799,31 @@ def api_import_discover(payload: dict):
     # 1. ÖRR Mediathek Item
     if source == "oerr" and raw_item:
         try:
+            # Falls MP4 gewuenscht, zunaechst als STRM eintragen und dann sofort in die Download-Queue einreihen
+            # Damit laeuft der Download im Hintergrund mit Live-Prozent und blockiert nicht den Request!
             import_mediathek_items(
                 show_title=title,
                 channel=channel,
                 items=[raw_item],
-                mode=mode,
+                mode="strm",
                 subscribe=False,
                 category="Filme",
                 is_movie=True,
                 provider="Mediathek"
             )
             trigger_media_servers_refresh(cfg)
-            return {"ok": True, "msg": f"'{title}' erfolgreich als {mode.upper()} in die Filmsammlung importiert!"}
+
+            if mode == "mp4":
+                # Finde den erstellten Eintrag und starte Download
+                st = load_state()
+                clean_title_no_year = re.sub(r'\s*\(\d{4}\)$', '', title).strip()
+                for eid, entry in st.get("entries", {}).items():
+                    if entry.get("title") == clean_title_no_year and entry.get("category") == "Filme":
+                        download_executor.submit(download_single_entry_mp4, entry)
+                        break
+                return {"ok": True, "msg": f"Download für '{title}' mit Live-Fortschritt gestartet!"}
+
+            return {"ok": True, "msg": f"'{title}' erfolgreich als 0-MB-STRM in die Filmsammlung importiert!"}
         except Exception as e:
             return {"ok": False, "msg": f"Import-Fehler: {e}"}
 
@@ -3023,6 +3140,17 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
         else:
             shows_map[show_key]["has_strm"] = True
 
+    # Verknuepfe aktive Abonnements mit den Shows
+    sub_shows_set = set()
+    for sub in subs:
+        sub_show = re.sub(r'\s*\([^\)]+\)$', '', sub.get("show") or "").strip().lower()
+        if sub_show:
+            sub_shows_set.add(sub_show)
+
+    for sk, sdata in shows_map.items():
+        s_title_clean = re.sub(r'\s*\([^\)]+\)$', '', sdata.get("title") or "").strip().lower()
+        sdata["has_sub"] = (s_title_clean in sub_shows_set)
+
     sorted_shows = sorted(shows_map.values(), key=lambda x: (not x.get("is_movie_group", False), -x["latest_added"]))
     count_strm = sum(1 for e in entries if e.get("mode") != "mp4")
     count_mp4 = sum(1 for e in entries if e.get("mode") == "mp4")
@@ -3120,11 +3248,9 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
                 if len(i_desc) > 180:
                     i_desc = i_desc[:180] + "..."
 
-                # Saubere Serialisierung fuer data-payload
+                # Saubere, vollstaendig bruchfeste Base64-Serialisierung (immun gegen Apostrophe, Anfuehrungszeichen & Zeilenumbrueche)
                 safe_item = dict(item)
-                # raw_item nicht ueberblaehen
-                payload_json = json.dumps(safe_item)
-                payload_attr = html.escape(payload_json)
+                payload_b64 = base64.b64encode(json.dumps(safe_item).encode('utf-8')).decode('ascii')
 
                 thumb_img = f'<img src="{html.escape(i_thumb)}" alt="{html.escape(i_title)}" class="discover-poster" loading="lazy" onerror="this.style.display=\'none\';">' if i_thumb else '<div class="discover-poster" style="display:flex; align-items:center; justify-content:center; color:#475569; font-size:2rem;">🎬</div>'
 
@@ -3142,8 +3268,8 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
                       <div class="discover-desc">{html.escape(i_desc)}</div>
                     </div>
                     <div class="discover-actions">
-                      <button type="button" class="discover-btn-strm" onclick="importDiscoverCard(this, '{payload_attr}', 'strm')" title="0 MB Stream-Datei für Jellyfin anlegen">⚡ STRM</button>
-                      <button type="button" class="discover-btn-dl" onclick="importDiscoverCard(this, '{payload_attr}', 'mp4')" title="Als echte MP4-Videodatei herunterladen">⬇️ MP4</button>
+                      <button type="button" class="discover-btn-strm" data-payload="{payload_b64}" onclick="importDiscoverCard(this, 'strm')" title="0 MB Stream-Datei für Jellyfin anlegen">⚡ STRM</button>
+                      <button type="button" class="discover-btn-dl" data-payload="{payload_b64}" onclick="importDiscoverCard(this, 'mp4')" title="Als echte MP4-Videodatei herunterladen">⬇️ MP4</button>
                     </div>
                   </div>
                 </div>
@@ -3348,8 +3474,12 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
         del_show_title = f"🗑️ Alle {item_label} löschen" if is_movie_grp else "🗑️ Sendung & alle Dateien löschen"
         card_border_style = 'border-left: 4px solid #f59e0b;' if is_movie_grp else ''
 
+        prov_tag = s["provider"].lower()
+        sub_tag = 'true' if s.get('has_sub') else 'false'
+        sub_badge = '<span class="badge" style="background:#78350f; color:#fde68a; font-weight:600;">🔔 Abonniert</span>' if s.get('has_sub') else ''
+
         shows_cards_html += f'''
-        <div class="card show-card" data-mode="{card_mode}" style="margin-bottom:12px; {card_border_style}">
+        <div class="card show-card" data-mode="{card_mode}" data-provider="{prov_tag}" data-movie="{'true' if is_movie_grp else 'false'}" data-sub="{sub_tag}" style="margin-bottom:12px; {card_border_style}">
             <div class="card-head">
                 <div style="display:flex; align-items:center; flex-wrap:wrap; gap:6px;">
                     <input type="checkbox" class="show-batch-cb" value="{html.escape(s_title)}" data-dir="{html.escape(show_folder_path)}" onchange="updateBatchToolbar()" title="{s_title} auswählen" style="margin-right:4px; transform:scale(1.15); cursor:pointer;">
@@ -3358,6 +3488,7 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
                     <span class="cat-pill">{html.escape(s_cat)}</span>
                     <span class="badge ok ep-count-badge">{len(eps)}</span>
                     {badges_html}
+                    {sub_badge}
                     <span class="muted" style="margin-left:6px; font-size:0.8rem;">{added_date}</span>
                 </div>
                 <div style="display:flex; align-items:center; gap:4px; flex-wrap:wrap;">
@@ -3676,6 +3807,9 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
     .filter-tab-btn {{ background:transparent; border:none; color:#94a3b8; padding:4px 10px; border-radius:4px; font-size:0.8rem; cursor:pointer; font-weight:500; transition:all 0.15s; }}
     .filter-tab-btn:hover {{ color:#fff; background:#2d3748; }}
     .filter-tab-btn.active {{ color:#38bdf8; background:#1e293b; font-weight:600; }}
+    .cat-filter-btn {{ background:transparent; border:none; color:#94a3b8; padding:4px 8px; border-radius:4px; font-size:0.8rem; cursor:pointer; font-weight:500; transition:all 0.15s; }}
+    .cat-filter-btn:hover {{ color:#fff; background:#2d3748; }}
+    .cat-filter-btn.active {{ color:#38bdf8; background:#1e293b; font-weight:600; }}
 
 </style>
 </head>
@@ -3913,9 +4047,19 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
     <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
       <h4 style="margin:0;">Alle Medienordner (<span id="visibleShowsCount">{len(sorted_shows)}</span>)</h4>
       <div style="display:inline-flex; gap:4px; background:#1e2430; padding:3px; border-radius:6px;">
+        <span class="muted" style="font-size:0.75rem; padding:4px 6px;">Format:</span>
         <button type="button" class="filter-tab-btn active" onclick="filterMediaCards('all', this)">Alle</button>
         <button type="button" class="filter-tab-btn" onclick="filterMediaCards('strm', this)">Nur STRM</button>
-        <button type="button" class="filter-tab-btn" onclick="filterMediaCards('mp4', this)">Nur MP4 (Downloads)</button>
+        <button type="button" class="filter-tab-btn" onclick="filterMediaCards('mp4', this)">Nur MP4</button>
+      </div>
+      <div style="display:inline-flex; gap:4px; background:#1e2430; padding:3px; border-radius:6px; flex-wrap:wrap;">
+        <span class="muted" style="font-size:0.75rem; padding:4px 6px;">Kategorie:</span>
+        <button type="button" class="cat-filter-btn active" onclick="filterCategoryCards('all', this)">Alle</button>
+        <button type="button" class="cat-filter-btn" onclick="filterCategoryCards('movies', this)">🎬 Spielfilme</button>
+        <button type="button" class="cat-filter-btn" onclick="filterCategoryCards('mediathek', this)">🏛️ ÖRR Serien</button>
+        <button type="button" class="cat-filter-btn" onclick="filterCategoryCards('youtube', this)">🍿 YouTube</button>
+        <button type="button" class="cat-filter-btn" onclick="filterCategoryCards('archive', this)">📜 Archive.org</button>
+        <button type="button" class="cat-filter-btn" onclick="filterCategoryCards('subs', this)">🔔 Nur Abos</button>
       </div>
     </div>
     <div style="display:flex; align-items:center; gap:12px;">
@@ -4019,6 +4163,7 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
 
   <script>
     function showInstantProgress(msg) {{
+      sessionStorage.removeItem('progressBoxDismissed');
       window.progressBoxDismissed = false;
       const box = document.getElementById('progressBox');
       if (box) {{
@@ -4057,7 +4202,8 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
           }}
         }});
 
-        if (window.progressBoxDismissed) return;
+        const isDismissed = (sessionStorage.getItem('progressBoxDismissed') === 'true' || window.progressBoxDismissed);
+        if (isDismissed) return;
 
         // Multi-Download Queue Rendering
         if (dls.length > 0) {{
@@ -4090,6 +4236,12 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
           qList.innerHTML = qHtml;
           document.getElementById('progressText').innerText = activeCount > 0 ? ('Downloads aktiv (' + activeCount + ' parallel)...') : 'Downloads abgeschlossen';
           document.getElementById('progressFill').style.width = activeCount > 0 ? '75%' : '100%';
+          if (activeCount === 0 && dls.length > 0 && !hideTimeout) {{
+            hideTimeout = setTimeout(() => {{
+              dismissProgressBox();
+              hideTimeout = null;
+            }}, 5000);
+          }}
         }} else {{
           if (qList) qList.style.display = 'none';
           if (data.active) {{
@@ -4141,6 +4293,7 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
     window.progressBoxDismissed = false;
 
     function dismissProgressBox() {{
+      sessionStorage.setItem('progressBoxDismissed', 'true');
       window.progressBoxDismissed = true;
       const box = document.getElementById('progressBox');
       if (box) box.style.display = 'none';
@@ -4344,15 +4497,22 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
     }}
 
 
-    // --- DISCOVER 1-KLICK IMPORT ---
-    async function importDiscoverCard(btn, payloadStr, mode) {{
+    // --- DISCOVER 1-KLICK IMPORT (Base64-Decoded UTF-8) ---
+    async function importDiscoverCard(btn, mode) {{
       const origText = btn.innerText;
       btn.disabled = true;
       btn.innerText = "⏳ Importiere...";
       try {{
+        const b64 = btn.getAttribute("data-payload") || "";
+        const binary = atob(b64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) {{
+          bytes[i] = binary.charCodeAt(i);
+        }}
+        const payloadStr = new TextDecoder().decode(bytes);
         const payload = JSON.parse(payloadStr);
         payload.mode = mode;
-        showInstantProgress("Importiere " + payload.title + "...");
+        showInstantProgress("Importiere " + (payload.title || "Film") + "...");
         const res = await fetch("/api/import-discover", {{
           method: "POST",
           headers: {{"Content-Type": "application/json"}},
@@ -4475,22 +4635,51 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
       }}
     }}
 
-    function filterMediaCards(mode, btn) {{
-      document.querySelectorAll(".filter-tab-btn").forEach(b => b.classList.remove("active"));
-      if (btn) btn.classList.add("active");
+    let currentCatFilter = 'all';
+    let currentModeFilter = 'all';
 
-      const cards = document.querySelectorAll(".show-card");
-      cards.forEach(card => {{
-        const cardMode = card.getAttribute("data-mode");
-        if (mode === "all") {{
-          card.style.display = "";
-        }} else if (mode === "strm") {{
-          card.style.display = (cardMode === "strm" || cardMode === "both") ? "" : "none";
-        }} else if (mode === "mp4") {{
-          card.style.display = (cardMode === "mp4" || cardMode === "both") ? "" : "none";
+    function applyCombinedFilters() {{
+      const q = (document.getElementById('librarySearchInput')?.value || '').toLowerCase().trim();
+      document.querySelectorAll('.show-card').forEach(card => {{
+        const mode = card.getAttribute('data-mode') || 'both';
+        const prov = card.getAttribute('data-provider') || '';
+        const isMov = card.getAttribute('data-movie') === 'true';
+        const hasSub = card.getAttribute('data-sub') === 'true';
+        const text = card.innerText.toLowerCase();
+
+        const matchSearch = !q || text.includes(q);
+        const matchMode = (currentModeFilter === 'all') || (mode === 'both') || (mode === currentModeFilter);
+
+        let matchCat = true;
+        if (currentCatFilter === 'movies') {{
+          matchCat = isMov;
+        }} else if (currentCatFilter === 'mediathek') {{
+          matchCat = !isMov && (prov === 'mediathek' || prov === 'oerr');
+        }} else if (currentCatFilter === 'youtube') {{
+          matchCat = (prov === 'youtube');
+        }} else if (currentCatFilter === 'archive') {{
+          matchCat = (prov === 'archive.org' || prov === 'archive');
+        }} else if (currentCatFilter === 'subs') {{
+          matchCat = hasSub;
         }}
+
+        card.style.display = (matchSearch && matchMode && matchCat) ? '' : 'none';
       }});
       updateVisibleCount();
+    }}
+
+    function filterCategoryCards(cat, btn) {{
+      currentCatFilter = cat;
+      document.querySelectorAll('.cat-filter-btn').forEach(b => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      applyCombinedFilters();
+    }}
+
+    function filterMediaCards(mode, btn) {{
+      currentModeFilter = mode;
+      document.querySelectorAll(".filter-tab-btn").forEach(b => b.classList.remove("active"));
+      if (btn) btn.classList.add("active");
+      applyCombinedFilters();
     }}
 
     function updateVisibleCount() {{
