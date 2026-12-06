@@ -769,7 +769,11 @@ def query_youtube_films(query: str, limit: int = 24) -> List[dict]:
 
             y_id = e.get("id") or ""
             thumb = e.get("thumbnail") or (f"https://i.ytimg.com/vi/{y_id}/hqdefault.jpg" if y_id else "")
-            v_url = e.get("url") or (f"https://www.youtube.com/watch?v={y_id}" if y_id else "")
+            v_url = e.get("url") or ""
+            if not v_url or not v_url.startswith("http"):
+                v_url = f"https://www.youtube.com/watch?v={y_id}" if y_id else ""
+            elif "watch?v=" not in v_url and y_id:
+                v_url = f"https://www.youtube.com/watch?v={y_id}" 
 
             # Jahr aus Beschreibung oder Titel
             year = extract_movie_production_year(clean_title, e.get("description") or "")
@@ -1846,7 +1850,9 @@ def download_single_entry_mp4(entry: dict) -> bool:
                     "yt-dlp",
                     "--newline",
                     "--no-warnings",
-                    "-f", "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+                    "--no-check-certificates",
+                    "--user-agent", USER_AGENT,
+                    "-f", "bv*+ba/b",
                     "--merge-output-format", "mp4",
                     "-o", str(mp4_file),
                     page_url
@@ -3078,7 +3084,7 @@ def resume_sub(sub_id: str):
 
 
 @app.get("/", response_class=HTMLResponse)
-def index(request: Request = None, tab: str = "catalog", q: str = "", channel: str = "", source: str = "oerr", preset: str = "spielfilme"):
+def index(request: Request = None, tab: str = "discover", q: str = "", channel: str = "", source: str = "youtube", preset: str = "all", genre: str = "all"):
     cfg = load_config()
 
     if request:
@@ -3200,39 +3206,74 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
     discover_cards_html = ""
     if tab == "discover":
         if source == "youtube":
-            yt_queries = {
-                "netzkino": "Netzkino ganzer Film deutsch",
-                "moviedome": "Moviedome ganzer Film deutsch",
-                "cinenet": "CiNENET Spielfilm deutsch",
-                "grjngo": "Grjngo Western ganzer Film deutsch",
-                "screamfest": "Screamfest ganzer Film",
-                "scificentral": "Sci-Fi ganzer Film deutsch",
-            }
-            query_to_run = q.strip() if q.strip() else yt_queries.get(preset, "Netzkino ganzer Film deutsch")
-            discover_title = f"YouTube Filmkanäle: {query_to_run}"
-            discover_items = query_youtube_films(query_to_run, limit=24)
+            chan_prefix = {
+                "netzkino": "Netzkino",
+                "moviedome": "Moviedome",
+                "cinenet": "CiNENET",
+                "grjngo": "Grjngo Western",
+                "screamfest": "Screamfest",
+                "scificentral": "Sci-Fi Central",
+                "all": ""
+            }.get(preset, "")
+
+            genre_term = {
+                "action": "Action Thriller",
+                "scifi": "Sci-Fi Science Fiction",
+                "krimi": "Krimi Spannung",
+                "horror": "Horror Grusel",
+                "western": "Western",
+                "comedy": "Komödie Humor",
+                "drama": "Drama Arthouse",
+                "doku": "Doku Dokumentation",
+                "all": ""
+            }.get(genre, "")
+
+            parts = [chan_prefix, genre_term]
+            query_parts = [p for p in parts if p]
+            if query_parts:
+                query_to_run = " ".join(query_parts) + " ganzer Film deutsch"
+            else:
+                query_to_run = "Spielfilm ganzer Film deutsch"
+
+            if q.strip():
+                query_to_run = q.strip()
+
+            chan_label = preset.upper() if preset != "all" else "Alle Filmkanäle"
+            genre_label = f" • Genre: {genre.capitalize()}" if genre != "all" else ""
+            discover_title = f"YouTube Spielfilme ({chan_label}{genre_label})"
+            discover_items = query_youtube_films(query_to_run, limit=28)
+
         elif source == "archive":
-            archive_queries = {
+            genre_archive = {
                 "noir": "noir OR \"film noir\"",
-                "scifi_retro": "sci-fi OR science fiction OR horror",
+                "scifi": "sci-fi OR \"science fiction\"",
+                "horror": "horror OR suspense",
+                "western": "western",
+                "comedy": "comedy OR slapstick OR Chaplin",
+                "drama": "drama OR romance",
                 "hitchcock": "Hitchcock OR suspense",
-                "chaplin": "Charlie Chaplin OR Chaplin OR comedy",
-                "classics": "classic OR feature_films"
+                "classics": "classic OR feature_films",
+                "all": "feature_films"
             }
-            query_to_run = q.strip() if q.strip() else archive_queries.get(preset, "noir")
-            discover_title = f"Archive.org Klassiker: {query_to_run}"
-            discover_items = query_archive_org(query_to_run, limit=24)
+            query_to_run = q.strip() if q.strip() else genre_archive.get(genre if genre != "all" else preset, "feature_films")
+            discover_title = f"Archive.org Klassiker & Perlen"
+            discover_items = query_archive_org(query_to_run, limit=28)
+
         else: # oerr
-            oerr_queries = {
-                "spielfilme": "Spielfilm",
-                "dokus": "Terra X",
-                "krimis": "Tatort",
-                "satire": "heute-show",
-                "kinder": "Kinderfilm"
+            genre_oerr = {
+                "action": "Spielfilm Action",
+                "scifi": "Spielfilm Science Fiction",
+                "krimi": "Tatort OR Polizeiruf OR Krimi",
+                "comedy": "Komödie OR Satire",
+                "drama": "Drama OR Fernsehfilm",
+                "doku": "Terra X OR Dokumentation",
+                "kinder": "Kinderfilm OR Märchen",
+                "all": "Spielfilm"
             }
-            query_to_run = q.strip() if q.strip() else oerr_queries.get(preset, "Spielfilm")
+            target_key = genre if genre != "all" else preset
+            query_to_run = q.strip() if q.strip() else genre_oerr.get(target_key, "Spielfilm")
             discover_title = f"Öffentlich-Rechtliche Mediathek: {query_to_run}"
-            discover_items = query_oerr_discover(query_to_run, limit=24)
+            discover_items = query_oerr_discover(query_to_run, limit=28)
 
         if not discover_items:
             discover_cards_html = "<div class='card' style='grid-column: 1 / -1; padding: 28px; text-align: center; color: #94a3b8;'>Keine Einträge für diese Auswahl gefunden oder Quelle lädt noch. Probiere einen anderen Filter oder eine Suchanfrage.</div>"
@@ -3268,8 +3309,7 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
                       <div class="discover-desc">{html.escape(i_desc)}</div>
                     </div>
                     <div class="discover-actions">
-                      <button type="button" class="discover-btn-strm" data-payload="{payload_b64}" onclick="importDiscoverCard(this, 'strm')" title="0 MB Stream-Datei für Jellyfin anlegen">⚡ STRM</button>
-                      <button type="button" class="discover-btn-dl" data-payload="{payload_b64}" onclick="importDiscoverCard(this, 'mp4')" title="Als echte MP4-Videodatei herunterladen">⬇️ MP4</button>
+                      {f'''<button type="button" class="discover-btn-dl" style="grid-column:1 / -1; width:100%; padding:8px 10px; font-size:0.84rem; font-weight:600; display:flex; align-items:center; justify-content:center; gap:6px;" data-payload="{payload_b64}" onclick="importDiscoverCard(this, \'mp4\')" title="Film in voller Qualität herunterladen">⬇️ Film herunterladen (MP4)</button>''' if source == 'youtube' else f'''<button type="button" class="discover-btn-strm" data-payload="{payload_b64}" onclick="importDiscoverCard(this, \'strm\')" title="0 MB Stream-Datei für Jellyfin anlegen">⚡ STRM</button><button type="button" class="discover-btn-dl" data-payload="{payload_b64}" onclick="importDiscoverCard(this, \'mp4\')" title="Als echte MP4-Videodatei herunterladen">⬇️ MP4</button>'''}
                     </div>
                   </div>
                 </div>
@@ -3909,44 +3949,44 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
       <a href="/?tab=discover&source=archive&preset=noir" class="discover-source-btn {'active' if source=='archive' else ''}">📜 Archive.org (Klassiker & Perlen)</a>
     </div>
 
-    <!-- 2. Preset-Pills je Quelle -->
-    <div class="discover-presets-bar">
-      <span class="muted" style="font-size:0.8rem; margin-right:4px;">Stöbern:</span>
-      {'''
-      <a href="/?tab=discover&source=oerr&preset=spielfilme" class="preset-pill {'active' if preset=='spielfilme' and not q else ''}">🎬 Spielfilme</a>
-      <a href="/?tab=discover&source=oerr&preset=dokus" class="preset-pill {'active' if preset=='dokus' and not q else ''}">🌍 Terra X & Dokus</a>
-      <a href="/?tab=discover&source=oerr&preset=krimis" class="preset-pill {'active' if preset=='krimis' and not q else ''}">🕵️ Tatort & Krimis</a>
-      <a href="/?tab=discover&source=oerr&preset=satire" class="preset-pill {'active' if preset=='satire' and not q else ''}">🎭 Satire & Shows</a>
-      <a href="/?tab=discover&source=oerr&preset=kinder" class="preset-pill {'active' if preset=='kinder' and not q else ''}">👶 Kinder & Familie</a>
-      ''' if source == 'oerr' else '''
-      '''}
-      {'''
-      <a href="/?tab=discover&source=youtube&preset=netzkino" class="preset-pill {'active' if preset=='netzkino' and not q else ''}">🍿 Netzkino Spielfilme</a>
-      <a href="/?tab=discover&source=youtube&preset=moviedome" class="preset-pill {'active' if preset=='moviedome' and not q else ''}">🎥 Moviedome DE</a>
-      <a href="/?tab=discover&source=youtube&preset=cinenet" class="preset-pill {'active' if preset=='cinenet' and not q else ''}">🎞️ CiNENET DE</a>
-      <a href="/?tab=discover&source=youtube&preset=grjngo" class="preset-pill {'active' if preset=='grjngo' and not q else ''}">🤠 Grjngo Western</a>
-      <a href="/?tab=discover&source=youtube&preset=screamfest" class="preset-pill {'active' if preset=='screamfest' and not q else ''}">😱 Horror & Mystery</a>
-      <a href="/?tab=discover&source=youtube&preset=scificentral" class="preset-pill {'active' if preset=='scificentral' and not q else ''}">🛸 Sci-Fi Central</a>
-      ''' if source == 'youtube' else '''
-      '''}
-      {'''
-      <a href="/?tab=discover&source=archive&preset=noir" class="preset-pill {'active' if preset=='noir' and not q else ''}">📽️ Film Noir Classics</a>
-      <a href="/?tab=discover&source=archive&preset=scifi_retro" class="preset-pill {'active' if preset=='scifi_retro' and not q else ''}">🚀 Retro Sci-Fi & Horror</a>
-      <a href="/?tab=discover&source=archive&preset=hitchcock" class="preset-pill {'active' if preset=='hitchcock' and not q else ''}">🕵️ Hitchcock & Thriller</a>
-      <a href="/?tab=discover&source=archive&preset=chaplin" class="preset-pill {'active' if preset=='chaplin' and not q else ''}">🎩 Charlie Chaplin & Comedy</a>
-      <a href="/?tab=discover&source=archive&preset=classics" class="preset-pill {'active' if preset=='classics' and not q else ''}">🎬 Filmgeschichte (Metropolis & Co.)</a>
-      ''' if source == 'archive' else '''
-      '''}
+    <!-- 2. Kanal-Leiste (bei YouTube) -->
+    {f'''
+    <div class="discover-presets-bar" style="margin-bottom:8px;">
+      <span class="muted" style="font-size:0.8rem; margin-right:4px;">Kanal:</span>
+      <a href="/?tab=discover&source=youtube&preset=all&genre={genre}" class="preset-pill {'active' if preset=='all' else ''}">🎬 Alle Kanäle</a>
+      <a href="/?tab=discover&source=youtube&preset=netzkino&genre={genre}" class="preset-pill {'active' if preset=='netzkino' else ''}">🍿 Netzkino</a>
+      <a href="/?tab=discover&source=youtube&preset=moviedome&genre={genre}" class="preset-pill {'active' if preset=='moviedome' else ''}">🎥 Moviedome DE</a>
+      <a href="/?tab=discover&source=youtube&preset=cinenet&genre={genre}" class="preset-pill {'active' if preset=='cinenet' else ''}">🎞️ CiNENET</a>
+      <a href="/?tab=discover&source=youtube&preset=grjngo&genre={genre}" class="preset-pill {'active' if preset=='grjngo' else ''}">🤠 Grjngo Western</a>
+      <a href="/?tab=discover&source=youtube&preset=screamfest&genre={genre}" class="preset-pill {'active' if preset=='screamfest' else ''}">😱 Screamfest</a>
+      <a href="/?tab=discover&source=youtube&preset=scificentral&genre={genre}" class="preset-pill {'active' if preset=='scificentral' else ''}">🛸 Sci-Fi Central</a>
+    </div>
+    ''' if source == 'youtube' else ''}
+
+    <!-- 3. Genre-Leiste (fuer alle Quellen) -->
+    <div class="discover-presets-bar" style="margin-bottom:12px;">
+      <span class="muted" style="font-size:0.8rem; margin-right:4px;">Genre:</span>
+      <a href="/?tab=discover&source={source}&preset={preset}&genre=all" class="preset-pill {'active' if genre=='all' else ''}">✨ Alle Genres</a>
+      <a href="/?tab=discover&source={source}&preset={preset}&genre=action" class="preset-pill {'active' if genre=='action' else ''}">💥 Action & Thriller</a>
+      <a href="/?tab=discover&source={source}&preset={preset}&genre=scifi" class="preset-pill {'active' if genre=='scifi' else ''}">🛸 Sci-Fi & Fantasy</a>
+      <a href="/?tab=discover&source={source}&preset={preset}&genre=krimi" class="preset-pill {'active' if genre=='krimi' else ''}">🕵️ Krimi & Spannung</a>
+      <a href="/?tab=discover&source={source}&preset={preset}&genre=horror" class="preset-pill {'active' if genre=='horror' else ''}">😱 Horror & Mystery</a>
+      <a href="/?tab=discover&source={source}&preset={preset}&genre=western" class="preset-pill {'active' if genre=='western' else ''}">🤠 Western</a>
+      <a href="/?tab=discover&source={source}&preset={preset}&genre=comedy" class="preset-pill {'active' if genre=='comedy' else ''}">😂 Komödie</a>
+      <a href="/?tab=discover&source={source}&preset={preset}&genre=drama" class="preset-pill {'active' if genre=='drama' else ''}">🎭 Drama & Arthouse</a>
+      <a href="/?tab=discover&source={source}&preset={preset}&genre=doku" class="preset-pill {'active' if genre=='doku' else ''}">🌍 Dokus</a>
+      {f'<a href="/?tab=discover&source={source}&preset={preset}&genre=kinder" class="preset-pill ' + ('active' if genre=='kinder' else '') + '">👶 Kinder</a>' if source == 'oerr' else ''}
     </div>
 
-    <!-- 3. Schnelle Suche in dieser Quelle -->
-    <form method="get" action="/" class="inline-form" style="margin-top:10px;">
+    <!-- 4. Schnelle Suche in dieser Quelle -->
+    <form method="get" action="/" class="inline-form" style="margin-top:6px;">
       <input type="hidden" name="tab" value="discover">
       <input type="hidden" name="source" value="{html.escape(source)}">
       <input type="hidden" name="preset" value="{html.escape(preset)}">
-      <input type="text" name="q" value="{html.escape(q)}" placeholder="In dieser Quelle gezielt suchen (z.B. James Bond, Doku, Film Noir)..." style="min-width:320px;">
+      <input type="hidden" name="genre" value="{html.escape(genre)}">
+      <input type="text" name="q" value="{html.escape(q)}" placeholder="In dieser Auswahl gezielt suchen (z.B. Western, James Bond, Doku)..." style="min-width:320px;">
       <button type="submit" class="btn">Stöbern</button>
-      {f'<a href="/?tab=discover&source={source}&preset={preset}" class="btn-sm" style="background:#4b5563; text-decoration:none; padding:6px 10px;">Filter zurücksetzen</a>' if q else ''}
+      {f'<a href="/?tab=discover&source={source}&preset={preset}&genre={genre}" class="btn-sm" style="background:#4b5563; text-decoration:none; padding:6px 10px;">Filter zurücksetzen</a>' if q else ''}
     </form>
   </div>
 
