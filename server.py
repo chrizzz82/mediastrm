@@ -727,6 +727,174 @@ def extract_movie_production_year(movie_title: str, description: str) -> str:
     return ""
 
 
+
+def query_youtube_films(query: str, limit: int = 24) -> List[dict]:
+    """
+    Sucht Spielfilme auf YouTube (Netzkino, Moviedome, CiNENET etc.) via yt-dlp.
+    Liefert Titel, Thumbnail, Dauer, Kanal und URL zurueck.
+    """
+    search_term = query.strip()
+    if not any(w in search_term.lower() for w in ("film", "ganzer", "movie", "cinema")):
+        search_term += " ganzer Film deutsch"
+
+    cmd = [
+        "yt-dlp",
+        "--dump-single-json",
+        "--flat-playlist",
+        "--playlist-end", str(limit),
+        "--no-warnings",
+        f"ytsearch{limit}:{search_term}"
+    ]
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=25)
+        if res.returncode != 0 or not res.stdout.strip():
+            return []
+        data = json.loads(res.stdout)
+        entries = data.get("entries") or []
+        items = []
+        for e in entries:
+            if not e:
+                continue
+            dur = e.get("duration") or 0
+            if dur and dur < 1200 and "kurzfilm" not in search_term.lower():
+                continue
+
+            raw_title = e.get("title") or "Spielfilm"
+            clean_title = re.sub(r'(?i)\s*[\(\[]?(?:ganzer film|ganze filme|in voller l\u00e4nge|deutsch|german|hd|kostenlos|free movie|action|thriller|kino)[\)\]]?', '', raw_title).strip()
+            clean_title = re.sub(r'\s*\|\s*.*$', '', clean_title).strip()
+            clean_title = re.sub(r'\s*-\s*(?:Netzkino|Moviedome|CiNENET|Film).*$', '', clean_title, flags=re.I).strip()
+            if not clean_title:
+                clean_title = raw_title
+
+            y_id = e.get("id") or ""
+            thumb = e.get("thumbnail") or (f"https://i.ytimg.com/vi/{y_id}/hqdefault.jpg" if y_id else "")
+            v_url = e.get("url") or (f"https://www.youtube.com/watch?v={y_id}" if y_id else "")
+
+            # Jahr aus Beschreibung oder Titel
+            year = extract_movie_production_year(clean_title, e.get("description") or "")
+
+            items.append({
+                "id": y_id or make_entry_id(f"yt_{clean_title}"),
+                "title": clean_title,
+                "raw_title": raw_title,
+                "channel": e.get("uploader") or e.get("channel") or "YouTube",
+                "year": year,
+                "duration": dur,
+                "thumbnail": thumb,
+                "url": v_url,
+                "description": e.get("description") or "",
+                "source": "youtube"
+            })
+        return items
+    except Exception as err:
+        print(f"[YouTube Query Error] {err}")
+        return []
+
+
+def query_archive_org(query: str, limit: int = 24) -> List[dict]:
+    """
+    Sucht gemeinfreie Spielfilme und Klassiker auf Archive.org via JSON-API.
+    """
+    clean_q = query.strip()
+    if not clean_q.startswith("collection:"):
+        clean_q = f"collection:(feature_films) AND mediatype:(movies) AND ({clean_q})"
+
+    api_url = "https://archive.org/advancedsearch.php"
+    params = {
+        "q": clean_q,
+        "fl[]": ["identifier", "title", "description", "year", "runtime", "publicdate"],
+        "sort[]": "downloads desc",
+        "rows": limit,
+        "page": 1,
+        "output": "json"
+    }
+    try:
+        resp = requests.get(api_url, params=params, headers={"User-Agent": USER_AGENT}, timeout=12)
+        resp.raise_for_status()
+        docs = resp.json().get("response", {}).get("docs", [])
+        items = []
+        for d in docs:
+            ident = d.get("identifier")
+            if not ident:
+                continue
+            title = d.get("title") or ident
+            year = str(d.get("year") or "")
+            runtime_str = str(d.get("runtime") or "")
+            dur_sec = 0
+            if ":" in runtime_str:
+                parts = runtime_str.split(":")
+                try:
+                    dur_sec = int(parts[0]) * 3600 + int(parts[1]) * 60
+                except Exception:
+                    pass
+            elif runtime_str.isdigit():
+                dur_sec = int(runtime_str) * 60
+
+            items.append({
+                "id": ident,
+                "title": title,
+                "raw_title": title,
+                "channel": "Archive.org",
+                "year": year,
+                "duration": dur_sec,
+                "thumbnail": f"https://archive.org/services/img/{ident}",
+                "url": f"https://archive.org/details/{ident}",
+                "direct_download": f"https://archive.org/download/{ident}/{ident}.mp4",
+                "description": d.get("description") or "",
+                "source": "archive"
+            })
+        return items
+    except Exception as err:
+        print(f"[Archive.org Query Error] {err}")
+        return []
+
+
+def query_oerr_discover(query: str = "Spielfilm", limit: int = 24) -> List[dict]:
+    """
+    Fragt MediathekViewWeb nach Spielfilmen und Dokumentationen mit Vorschaubildern ab.
+    """
+    raw = query_mediathek(query, size=limit * 2)
+    items = []
+    seen = set()
+    for r in raw:
+        topic = r.get("topic") or "Film"
+        title = r.get("title") or topic
+        clean_t = clean_display_title(topic, title)
+        if clean_t.lower() in seen:
+            continue
+        seen.add(clean_t.lower())
+
+        dur = r.get("duration") or 0
+        ts = r.get("timestamp") or 0
+        aired = datetime.fromtimestamp(ts).strftime("%d.%m.%Y") if ts else ""
+
+        thumb = r.get("url_website") or ""
+        desc = r.get("description") or ""
+        m_img = re.search(r'(https?://[^\s"\'>]+\.(?:jpg|jpeg|png))', desc)
+        if m_img:
+            thumb = m_img.group(1)
+
+        year = extract_movie_production_year(clean_t, desc)
+
+        items.append({
+            "id": r.get("id") or make_entry_id(f"oerr_{clean_t}_{ts}"),
+            "title": clean_t,
+            "raw_title": title,
+            "channel": r.get("channel") or "ÖRR",
+            "year": year,
+            "duration": dur,
+            "aired": aired,
+            "thumbnail": thumb or "",
+            "url": pick_best_mvw_url(r),
+            "description": desc,
+            "raw_item": r,
+            "source": "oerr"
+        })
+        if len(items) >= limit:
+            break
+    return items
+
+
 def export_companion_files(src: Path, dst: Path):
     """
     Erstellt Hardlinks fuer Metadaten (.nfo), Cover (poster.jpg) und Untertitel (.srt/.vtt)
@@ -1622,6 +1790,35 @@ def download_single_entry_mp4(entry: dict) -> bool:
             except Exception as q_err:
                 print(f"[Live-Query URL Fallback Error] {q_err}")
 
+        page_url = entry.get("page_url") or entry.get("direct_url") or ""
+        if page_url and ("youtube.com" in page_url or "youtu.be" in page_url or "archive.org" in page_url):
+            try:
+                dl_cmd = [
+                    "yt-dlp",
+                    "-f", "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+                    "--merge-output-format", "mp4",
+                    "--no-warnings",
+                    "-o", str(mp4_file),
+                    page_url
+                ]
+                res = subprocess.run(dl_cmd, capture_output=True, text=True, timeout=1800)
+                if mp4_file.exists() and mp4_file.stat().st_size > 10000:
+                    base.with_suffix(".strm").unlink(missing_ok=True)
+                    entry["mode"] = "mp4"
+                    entry["file_path"] = str(mp4_file)
+                    st = load_state()
+                    if eid in st.get("entries", {}):
+                        st["entries"][eid]["mode"] = "mp4"
+                        st["entries"][eid]["file_path"] = str(mp4_file)
+                        save_state(st)
+                    with downloads_lock:
+                        active_downloads[eid]["percent"] = 100
+                        active_downloads[eid]["status"] = "finished"
+                    trigger_media_servers_refresh(load_config())
+                    return True
+            except Exception as dl_y_err:
+                print(f"[yt-dlp Download Error] {dl_y_err}")
+
         if not url:
             print(f"[Download Error] Keine URL für {title}")
             with downloads_lock:
@@ -2001,8 +2198,43 @@ def play_proxy(entry_id: str):
         raise HTTPException(status_code=404, detail="Eintrag nicht gefunden")
 
     direct = entry.get("direct_url") or ""
+    page_url = entry.get("page_url") or ""
+    now = time.time()
+
+    # 1. Stream-Cache pruefen (30 Minuten gueltig)
+    if entry_id in stream_cache:
+        cached = stream_cache[entry_id]
+        if cached.get("expires", 0) > now:
+            return RedirectResponse(url=cached["url"], status_code=302, headers={"Access-Control-Allow-Origin": "*"})
+
+    # 2. Direkte URL testen (falls nicht GoogleVideo CDN)
+    if direct and "googlevideo.com" not in direct:
+        try:
+            head = requests.head(direct, timeout=3, allow_redirects=True, headers={"User-Agent": USER_AGENT})
+            if head.status_code < 400:
+                stream_cache[entry_id] = {"url": direct, "expires": now + 1800}
+                return RedirectResponse(url=direct, status_code=302, headers={"Access-Control-Allow-Origin": "*"})
+        except Exception:
+            pass
+
+    # 3. yt-dlp Live-Resolver fuer YouTube, Archive.org oder Web-Quellen
+    target = page_url or direct
+    if target and ("youtube" in target or "youtu.be" in target or "archive.org" in target):
+        try:
+            cmd = ["yt-dlp", "-g", "-f", "best[ext=mp4]/best", "--no-warnings", target]
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+            lines = [ln.strip() for ln in res.stdout.splitlines() if ln.strip().startswith("http")]
+            if lines:
+                fresh_url = lines[0]
+                stream_cache[entry_id] = {"url": fresh_url, "expires": now + 1800}
+                entry["direct_url"] = fresh_url
+                save_state(state)
+                return RedirectResponse(url=fresh_url, status_code=302, headers={"Access-Control-Allow-Origin": "*"})
+        except Exception as e:
+            print(f"[Resolve Fehler] {entry_id}: {e}")
+
     if not direct:
-        raise HTTPException(status_code=502, detail="Stream nicht verfügbar")
+        raise HTTPException(status_code=502, detail="Stream nicht verfuegbar")
 
     return RedirectResponse(
         url=direct,
@@ -2438,6 +2670,117 @@ def api_delete_shows_batch(payload: dict):
     return {"ok": True, "msg": f"Löschung von {len(show_names)} Sendungen gestartet."}
 
 
+
+@app.post("/api/import-discover")
+def api_import_discover(payload: dict):
+    source = payload.get("source", "oerr")
+    title = (payload.get("title") or "").strip()
+    mode = payload.get("mode", "strm")
+    url = (payload.get("url") or "").strip()
+    thumbnail = (payload.get("thumbnail") or "").strip()
+    description = (payload.get("description") or "").strip()
+    channel = (payload.get("channel") or "Web").strip()
+    year = str(payload.get("year") or "").strip()
+    duration_min = max(1, int((payload.get("duration") or 0) / 60))
+    raw_item = payload.get("raw_item")
+
+    if not title:
+        return {"ok": False, "msg": "Titel fehlt."}
+
+    cfg = load_config()
+    media_root = Path(cfg.get("media_root", "/media"))
+    target_category_dir = media_root / "Filme"
+    target_category_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. ÖRR Mediathek Item
+    if source == "oerr" and raw_item:
+        try:
+            import_mediathek_items(
+                show_title=title,
+                channel=channel,
+                items=[raw_item],
+                mode=mode,
+                subscribe=False,
+                category="Filme",
+                is_movie=True,
+                provider="Mediathek"
+            )
+            trigger_media_servers_refresh(cfg)
+            return {"ok": True, "msg": f"'{title}' erfolgreich als {mode.upper()} in die Filmsammlung importiert!"}
+        except Exception as e:
+            return {"ok": False, "msg": f"Import-Fehler: {e}"}
+
+    # 2. YouTube oder Archive.org Film
+    clean_title_no_year = re.sub(r'\s*\(\d{4}\)$', '', title).strip()
+    folder_name = sanitize_filename(f"{clean_title_no_year} ({year})" if year else clean_title_no_year)
+    movie_dir = target_category_dir / folder_name
+    movie_dir.mkdir(parents=True, exist_ok=True)
+
+    base_name = folder_name
+    base_path = movie_dir / base_name
+    entry_id = make_entry_id(f"{source}_{sanitize_filename(clean_title_no_year)}_{year}")
+
+    state = load_state()
+    entry = {
+        "id": entry_id,
+        "show": clean_title_no_year,
+        "title": clean_title_no_year,
+        "category": "Filme",
+        "channel": channel,
+        "base_path": str(base_path),
+        "file_path": str(base_path.with_suffix(".strm")),
+        "mode": mode,
+        "is_movie": True,
+        "provider": "YouTube" if source == "youtube" else ("Archive.org" if source == "archive" else "Web"),
+        "page_url": url,
+        "direct_url": payload.get("direct_download") or url,
+        "imported_at": time.time()
+    }
+
+    # Cover / Poster herunterladen
+    if thumbnail and thumbnail.startswith("http"):
+        poster_file = movie_dir / "poster.jpg"
+        if not poster_file.exists():
+            try:
+                r_img = requests.get(thumbnail, headers={"User-Agent": USER_AGENT}, timeout=8)
+                if r_img.status_code == 200 and len(r_img.content) > 1000:
+                    poster_file.write_bytes(r_img.content)
+            except Exception as img_err:
+                print(f"[Poster Download Error] {img_err}")
+
+    # NFO-Metadaten schreiben
+    write_movie_nfo(
+        base_path.with_suffix(".nfo"),
+        title=clean_title_no_year,
+        plot=description,
+        aired=f"{year}-01-01" if year else "",
+        studio=channel,
+        runtime_min=duration_min,
+        year=year
+    )
+
+    if mode == "strm":
+        strm_file = base_path.with_suffix(".strm")
+        if source == "youtube":
+            proxy_url = f"{cfg.get('base_url', '').rstrip('/')}/play/{entry_id}"
+            strm_file.write_text(proxy_url + "\n", encoding="utf-8")
+        else:
+            direct_link = payload.get("direct_download") or url
+            strm_file.write_text(direct_link + "\n", encoding="utf-8")
+        entry["file_path"] = str(strm_file)
+        state["entries"][entry_id] = entry
+        save_state(state)
+        trigger_media_servers_refresh(cfg)
+        return {"ok": True, "msg": f"'{clean_title_no_year}' als 0-MB-STRM in Jellyfin abgelegt!"}
+    else:
+        mp4_file = base_path.with_suffix(".mp4")
+        entry["file_path"] = str(mp4_file)
+        state["entries"][entry_id] = entry
+        save_state(state)
+        download_executor.submit(download_single_entry_mp4, entry)
+        return {"ok": True, "msg": f"Download für '{clean_title_no_year}' gestartet!"}
+
+
 @app.post("/api/export-hardlink")
 def api_export_hardlink(payload: dict):
     entry_id = payload.get("entry_id")
@@ -2618,7 +2961,7 @@ def resume_sub(sub_id: str):
 
 
 @app.get("/", response_class=HTMLResponse)
-def index(request: Request = None, tab: str = "catalog", q: str = "", channel: str = ""):
+def index(request: Request = None, tab: str = "catalog", q: str = "", channel: str = "", source: str = "oerr", preset: str = "spielfilme"):
     cfg = load_config()
 
     if request:
@@ -2721,6 +3064,90 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
                 </form>
             </td>
         </tr>"""
+
+
+    # --- TAB: DISCOVER ITEMS ---
+    discover_items = []
+    discover_title = ""
+    discover_cards_html = ""
+    if tab == "discover":
+        if source == "youtube":
+            yt_queries = {
+                "netzkino": "Netzkino ganzer Film deutsch",
+                "moviedome": "Moviedome ganzer Film deutsch",
+                "cinenet": "CiNENET Spielfilm deutsch",
+                "grjngo": "Grjngo Western ganzer Film deutsch",
+                "screamfest": "Screamfest ganzer Film",
+                "scificentral": "Sci-Fi ganzer Film deutsch",
+            }
+            query_to_run = q.strip() if q.strip() else yt_queries.get(preset, "Netzkino ganzer Film deutsch")
+            discover_title = f"YouTube Filmkanäle: {query_to_run}"
+            discover_items = query_youtube_films(query_to_run, limit=24)
+        elif source == "archive":
+            archive_queries = {
+                "noir": "noir OR \"film noir\"",
+                "scifi_retro": "sci-fi OR science fiction OR horror",
+                "hitchcock": "Hitchcock OR suspense",
+                "chaplin": "Charlie Chaplin OR Chaplin OR comedy",
+                "classics": "classic OR feature_films"
+            }
+            query_to_run = q.strip() if q.strip() else archive_queries.get(preset, "noir")
+            discover_title = f"Archive.org Klassiker: {query_to_run}"
+            discover_items = query_archive_org(query_to_run, limit=24)
+        else: # oerr
+            oerr_queries = {
+                "spielfilme": "Spielfilm",
+                "dokus": "Terra X",
+                "krimis": "Tatort",
+                "satire": "heute-show",
+                "kinder": "Kinderfilm"
+            }
+            query_to_run = q.strip() if q.strip() else oerr_queries.get(preset, "Spielfilm")
+            discover_title = f"Öffentlich-Rechtliche Mediathek: {query_to_run}"
+            discover_items = query_oerr_discover(query_to_run, limit=24)
+
+        if not discover_items:
+            discover_cards_html = "<div class='card' style='grid-column: 1 / -1; padding: 28px; text-align: center; color: #94a3b8;'>Keine Einträge für diese Auswahl gefunden oder Quelle lädt noch. Probiere einen anderen Filter oder eine Suchanfrage.</div>"
+        else:
+            for item in discover_items:
+                i_title = item.get("title", "Film")
+                i_chan = item.get("channel", "Web")
+                i_thumb = item.get("thumbnail") or ""
+                i_dur_sec = item.get("duration", 0)
+                i_dur_str = f"{int(i_dur_sec / 60)} Min." if i_dur_sec else ""
+                i_year = item.get("year") or item.get("aired") or ""
+                i_desc = (item.get("description") or "").strip()
+                if len(i_desc) > 180:
+                    i_desc = i_desc[:180] + "..."
+
+                # Saubere Serialisierung fuer data-payload
+                safe_item = dict(item)
+                # raw_item nicht ueberblaehen
+                payload_json = json.dumps(safe_item)
+                payload_attr = html.escape(payload_json)
+
+                thumb_img = f'<img src="{html.escape(i_thumb)}" alt="{html.escape(i_title)}" class="discover-poster" loading="lazy" onerror="this.style.display=\'none\';">' if i_thumb else '<div class="discover-poster" style="display:flex; align-items:center; justify-content:center; color:#475569; font-size:2rem;">🎬</div>'
+
+                discover_cards_html += f"""
+                <div class="discover-card">
+                  <div class="discover-poster-wrap">
+                    {thumb_img}
+                    <div class="discover-badge-top">{html.escape(i_chan)}</div>
+                    {f'<div class="discover-badge-dur">{html.escape(i_dur_str)}</div>' if i_dur_str else ''}
+                  </div>
+                  <div class="discover-content">
+                    <div>
+                      <h4 class="discover-title" title="{html.escape(i_title)}">{html.escape(i_title)}</h4>
+                      <div class="discover-meta">{f'📅 {html.escape(i_year)} &nbsp;|&nbsp; ' if i_year else ''}{html.escape(i_chan)}</div>
+                      <div class="discover-desc">{html.escape(i_desc)}</div>
+                    </div>
+                    <div class="discover-actions">
+                      <button type="button" class="discover-btn-strm" onclick="importDiscoverCard(this, '{payload_attr}', 'strm')" title="0 MB Stream-Datei für Jellyfin anlegen">⚡ STRM</button>
+                      <button type="button" class="discover-btn-dl" onclick="importDiscoverCard(this, '{payload_attr}', 'mp4')" title="Als echte MP4-Videodatei herunterladen">⬇️ MP4</button>
+                    </div>
+                  </div>
+                </div>
+                """
 
     # --- TAB: SEARCH ---
     search_html = ""
@@ -3066,6 +3493,181 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
   .bar-fill {{ background: #2563eb; height: 100%; width: 0%; transition: width 0.3s; }}
   .form-grid {{ display: grid; gap: 10px; max-width: 550px; }}
   .form-grid label {{ display: flex; flex-direction: column; gap: 4px; font-size: 0.88rem; }}
+
+  .discover-tabs-bar {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+    border-bottom: 1px solid #232834;
+    padding-bottom: 10px;
+  }
+  .discover-source-btn {
+    background: #171b22;
+    border: 1px solid #282e39;
+    color: #94a3b8;
+    padding: 8px 14px;
+    border-radius: 6px;
+    font-size: 0.9rem;
+    font-weight: 600;
+    cursor: pointer;
+    text-decoration: none;
+    transition: all 0.15s ease;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .discover-source-btn:hover { color: #fff; border-color: #3b82f6; }
+  .discover-source-btn.active {
+    background: #1e293b;
+    color: #38bdf8;
+    border-color: #38bdf8;
+    box-shadow: 0 0 12px rgba(56, 189, 248, 0.2);
+  }
+  .discover-presets-bar {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-bottom: 14px;
+    align-items: center;
+  }
+  .preset-pill {
+    background: #12151b;
+    border: 1px solid #232834;
+    color: #cbd5e1;
+    padding: 5px 12px;
+    border-radius: 16px;
+    font-size: 0.82rem;
+    text-decoration: none;
+    transition: all 0.15s;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .preset-pill:hover { background: #1e293b; color: #fff; border-color: #475569; }
+  .preset-pill.active { background: #0284c7; color: #fff; border-color: #38bdf8; font-weight: 600; }
+
+  .discover-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+    gap: 16px;
+    margin-top: 14px;
+  }
+  .discover-card {
+    background: #171b22;
+    border: 1px solid #282e39;
+    border-radius: 8px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+  }
+  .discover-card:hover {
+    transform: translateY(-3px);
+    border-color: #3b82f6;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.5);
+  }
+  .discover-poster-wrap {
+    position: relative;
+    width: 100%;
+    padding-top: 56.25%;
+    background: #0d1117;
+    overflow: hidden;
+  }
+  .discover-poster {
+    position: absolute;
+    top: 0; left: 0; width: 100%; height: 100%;
+    object-fit: cover;
+    background: #111827;
+  }
+  .discover-badge-top {
+    position: absolute;
+    top: 8px; left: 8px;
+    background: rgba(15, 23, 42, 0.88);
+    backdrop-filter: blur(4px);
+    padding: 2px 7px;
+    border-radius: 4px;
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: #38bdf8;
+    border: 1px solid rgba(56, 189, 248, 0.3);
+  }
+  .discover-badge-dur {
+    position: absolute;
+    bottom: 8px; right: 8px;
+    background: rgba(0, 0, 0, 0.88);
+    padding: 2px 6px;
+    border-radius: 4px;
+    font-size: 0.72rem;
+    font-weight: 500;
+    color: #e2e8f0;
+  }
+  .discover-content {
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    flex-grow: 1;
+    justify-content: space-between;
+  }
+  .discover-title {
+    font-size: 0.95rem;
+    font-weight: 600;
+    color: #f1f5f9;
+    margin: 0 0 4px 0;
+    line-height: 1.3;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .discover-meta {
+    font-size: 0.78rem;
+    color: #94a3b8;
+    margin-bottom: 6px;
+  }
+  .discover-desc {
+    font-size: 0.82rem;
+    color: #cbd5e1;
+    line-height: 1.4;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    margin-bottom: 12px;
+  }
+  .discover-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+    margin-top: auto;
+  }
+  .discover-btn-strm {
+    background: #0284c7;
+    color: #fff;
+    border: none;
+    padding: 6px 8px;
+    border-radius: 4px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+    text-align: center;
+    transition: background 0.15s;
+  }
+  .discover-btn-strm:hover { background: #0369a1; }
+  .discover-btn-dl {
+    background: #2563eb;
+    color: #fff;
+    border: none;
+    padding: 6px 8px;
+    border-radius: 4px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+    text-align: center;
+    transition: background 0.15s;
+  }
+  .discover-btn-dl:hover { background: #1d4ed8; }
+
   .preset-row {{ display: flex; align-items: center; justify-content: space-between; padding: 8px 10px; border-bottom: 1px solid #1f232b; gap: 12px; }}
   .preset-row:last-child {{ border-bottom: none; }}
   .preset-label {{ display: flex; align-items: center; gap: 8px; font-size: 0.92rem; cursor: pointer; min-width: 260px; }}
@@ -3081,6 +3683,7 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
   <div class="nav-bar">
     <div class="nav">
       <a href="/?tab=catalog" class="{'active' if tab=='catalog' else ''}">ÖRR Mediathek</a>
+      <a href="/?tab=discover" class="{'active' if tab=='discover' else ''}">✨ Entdecken & Filmkanäle</a>
       <a href="/?tab=search" class="{'active' if tab=='search' else ''}">Mediathek-Suche</a>
       <a href="/?tab=library" class="{'active' if tab=='library' else ''}">Bibliothek ({len(sorted_shows)})</a>
       <a href="/?tab=settings" class="{'active' if tab=='settings' else ''}">Einstellungen</a>
@@ -3154,6 +3757,76 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
 
 
   ''' if tab == 'catalog' else ''}
+
+
+  {f'''
+  <div class="card" style="margin-bottom:14px;">
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
+      <div>
+        <h3 style="margin:0;">✨ Entdecken & Filmkanäle</h3>
+        <p class="muted" style="margin:4px 0 0 0;">Stöbere in kostenlosen Mediatheken, offiziellen YouTube-Filmkanälen und gemeinfreien Filmklassikern.</p>
+      </div>
+    </div>
+
+    <!-- 1. Hauptquellen-Umschalter -->
+    <div class="discover-tabs-bar">
+      <a href="/?tab=discover&source=oerr&preset=spielfilme" class="discover-source-btn {'active' if source=='oerr' else ''}">🏛️ ÖRR Mediathek</a>
+      <a href="/?tab=discover&source=youtube&preset=netzkino" class="discover-source-btn {'active' if source=='youtube' else ''}">🍿 Kostenlose Filmkanäle (YouTube)</a>
+      <a href="/?tab=discover&source=archive&preset=noir" class="discover-source-btn {'active' if source=='archive' else ''}">📜 Archive.org (Klassiker & Perlen)</a>
+    </div>
+
+    <!-- 2. Preset-Pills je Quelle -->
+    <div class="discover-presets-bar">
+      <span class="muted" style="font-size:0.8rem; margin-right:4px;">Stöbern:</span>
+      {'''
+      <a href="/?tab=discover&source=oerr&preset=spielfilme" class="preset-pill {'active' if preset=='spielfilme' and not q else ''}">🎬 Spielfilme</a>
+      <a href="/?tab=discover&source=oerr&preset=dokus" class="preset-pill {'active' if preset=='dokus' and not q else ''}">🌍 Terra X & Dokus</a>
+      <a href="/?tab=discover&source=oerr&preset=krimis" class="preset-pill {'active' if preset=='krimis' and not q else ''}">🕵️ Tatort & Krimis</a>
+      <a href="/?tab=discover&source=oerr&preset=satire" class="preset-pill {'active' if preset=='satire' and not q else ''}">🎭 Satire & Shows</a>
+      <a href="/?tab=discover&source=oerr&preset=kinder" class="preset-pill {'active' if preset=='kinder' and not q else ''}">👶 Kinder & Familie</a>
+      ''' if source == 'oerr' else '''
+      '''}
+      {'''
+      <a href="/?tab=discover&source=youtube&preset=netzkino" class="preset-pill {'active' if preset=='netzkino' and not q else ''}">🍿 Netzkino Spielfilme</a>
+      <a href="/?tab=discover&source=youtube&preset=moviedome" class="preset-pill {'active' if preset=='moviedome' and not q else ''}">🎥 Moviedome DE</a>
+      <a href="/?tab=discover&source=youtube&preset=cinenet" class="preset-pill {'active' if preset=='cinenet' and not q else ''}">🎞️ CiNENET DE</a>
+      <a href="/?tab=discover&source=youtube&preset=grjngo" class="preset-pill {'active' if preset=='grjngo' and not q else ''}">🤠 Grjngo Western</a>
+      <a href="/?tab=discover&source=youtube&preset=screamfest" class="preset-pill {'active' if preset=='screamfest' and not q else ''}">😱 Horror & Mystery</a>
+      <a href="/?tab=discover&source=youtube&preset=scificentral" class="preset-pill {'active' if preset=='scificentral' and not q else ''}">🛸 Sci-Fi Central</a>
+      ''' if source == 'youtube' else '''
+      '''}
+      {'''
+      <a href="/?tab=discover&source=archive&preset=noir" class="preset-pill {'active' if preset=='noir' and not q else ''}">📽️ Film Noir Classics</a>
+      <a href="/?tab=discover&source=archive&preset=scifi_retro" class="preset-pill {'active' if preset=='scifi_retro' and not q else ''}">🚀 Retro Sci-Fi & Horror</a>
+      <a href="/?tab=discover&source=archive&preset=hitchcock" class="preset-pill {'active' if preset=='hitchcock' and not q else ''}">🕵️ Hitchcock & Thriller</a>
+      <a href="/?tab=discover&source=archive&preset=chaplin" class="preset-pill {'active' if preset=='chaplin' and not q else ''}">🎩 Charlie Chaplin & Comedy</a>
+      <a href="/?tab=discover&source=archive&preset=classics" class="preset-pill {'active' if preset=='classics' and not q else ''}">🎬 Filmgeschichte (Metropolis & Co.)</a>
+      ''' if source == 'archive' else '''
+      '''}
+    </div>
+
+    <!-- 3. Schnelle Suche in dieser Quelle -->
+    <form method="get" action="/" class="inline-form" style="margin-top:10px;">
+      <input type="hidden" name="tab" value="discover">
+      <input type="hidden" name="source" value="{html.escape(source)}">
+      <input type="hidden" name="preset" value="{html.escape(preset)}">
+      <input type="text" name="q" value="{html.escape(q)}" placeholder="In dieser Quelle gezielt suchen (z.B. James Bond, Doku, Film Noir)..." style="min-width:320px;">
+      <button type="submit" class="btn">Stöbern</button>
+      {f'<a href="/?tab=discover&source={source}&preset={preset}" class="btn-sm" style="background:#4b5563; text-decoration:none; padding:6px 10px;">Filter zurücksetzen</a>' if q else ''}
+    </form>
+  </div>
+
+  <div style="display:flex; justify-content:space-between; align-items:center; margin:16px 0 8px 0;">
+    <h4 style="margin:0; font-weight:600; color:#e2e8f0;">{html.escape(discover_title)} ({len(discover_items)} Treffer)</h4>
+    <span class="muted" style="font-size:0.82rem;">⚡ <strong>STRM</strong> = 0 MB Stream | ⬇️ <strong>MP4</strong> = Fester Download</span>
+  </div>
+
+  <div class="discover-grid">
+    {discover_cards_html}
+  </div>
+  ''' if tab == 'discover' else ''}
+
+
 
   {f'''
   <div class="card" style="margin-bottom:14px;">
@@ -3667,6 +4340,38 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
         alert("Netzwerkfehler beim Löschen: " + err);
         btn.disabled = false;
         btn.innerText = "🗑️ Folge löschen";
+      }}
+    }}
+
+
+    // --- DISCOVER 1-KLICK IMPORT ---
+    async function importDiscoverCard(btn, payloadStr, mode) {{
+      const origText = btn.innerText;
+      btn.disabled = true;
+      btn.innerText = "⏳ Importiere...";
+      try {{
+        const payload = JSON.parse(payloadStr);
+        payload.mode = mode;
+        showInstantProgress("Importiere " + payload.title + "...");
+        const res = await fetch("/api/import-discover", {{
+          method: "POST",
+          headers: {{"Content-Type": "application/json"}},
+          body: JSON.stringify(payload)
+        }});
+        const d = await res.json();
+        if (d.ok) {{
+          btn.innerText = "✅ Im Archiv";
+          btn.style.background = "#10b981";
+          btn.style.color = "#fff";
+        }} else {{
+          alert("Fehler: " + (d.msg || "Import fehlgeschlagen"));
+          btn.disabled = false;
+          btn.innerText = origText;
+        }}
+      }} catch (err) {{
+        alert("Netzwerkfehler: " + err);
+        btn.disabled = false;
+        btn.innerText = origText;
       }}
     }}
 
