@@ -3494,15 +3494,15 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
   .form-grid {{ display: grid; gap: 10px; max-width: 550px; }}
   .form-grid label {{ display: flex; flex-direction: column; gap: 4px; font-size: 0.88rem; }}
 
-  .discover-tabs-bar {
+  .discover-tabs-bar {{
     display: flex;
     gap: 8px;
     flex-wrap: wrap;
     margin-bottom: 12px;
     border-bottom: 1px solid #232834;
     padding-bottom: 10px;
-  }
-  .discover-source-btn {
+  }}
+  .discover-source-btn {{
     background: #171b22;
     border: 1px solid #282e39;
     color: #94a3b8;
@@ -3516,22 +3516,22 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
     display: inline-flex;
     align-items: center;
     gap: 6px;
-  }
-  .discover-source-btn:hover { color: #fff; border-color: #3b82f6; }
-  .discover-source-btn.active {
+  }}
+  .discover-source-btn:hover {{ color: #fff; border-color: #3b82f6; }}
+  .discover-source-btn.active {{
     background: #1e293b;
     color: #38bdf8;
     border-color: #38bdf8;
     box-shadow: 0 0 12px rgba(56, 189, 248, 0.2);
-  }
-  .discover-presets-bar {
+  }}
+  .discover-presets-bar {{
     display: flex;
     gap: 6px;
     flex-wrap: wrap;
     margin-bottom: 14px;
     align-items: center;
-  }
-  .preset-pill {
+  }}
+  .preset-pill {{
     background: #12151b;
     border: 1px solid #232834;
     color: #cbd5e1;
@@ -3543,17 +3543,17 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
     display: inline-flex;
     align-items: center;
     gap: 5px;
-  }
-  .preset-pill:hover { background: #1e293b; color: #fff; border-color: #475569; }
-  .preset-pill.active { background: #0284c7; color: #fff; border-color: #38bdf8; font-weight: 600; }
+  }}
+  .preset-pill:hover {{ background: #1e293b; color: #fff; border-color: #475569; }}
+  .preset-pill.active {{ background: #0284c7; color: #fff; border-color: #38bdf8; font-weight: 600; }}
 
-  .discover-grid {
+  .discover-grid {{
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
     gap: 16px;
     margin-top: 14px;
-  }
-  .discover-card {
+  }}
+  .discover-card {{
     background: #171b22;
     border: 1px solid #282e39;
     border-radius: 8px;
@@ -3561,26 +3561,26 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
     display: flex;
     flex-direction: column;
     transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
-  }
-  .discover-card:hover {
+  }}
+  .discover-card:hover {{
     transform: translateY(-3px);
     border-color: #3b82f6;
     box-shadow: 0 8px 24px rgba(0,0,0,0.5);
-  }
-  .discover-poster-wrap {
+  }}
+  .discover-poster-wrap {{
     position: relative;
     width: 100%;
     padding-top: 56.25%;
     background: #0d1117;
     overflow: hidden;
-  }
-  .discover-poster {
+  }}
+  .discover-poster {{
     position: absolute;
     top: 0; left: 0; width: 100%; height: 100%;
     object-fit: cover;
     background: #111827;
-  }
-  .discover-badge-top {
+  }}
+  .discover-badge-top {{
     position: absolute;
     top: 8px; left: 8px;
     background: rgba(15, 23, 42, 0.88);
@@ -3591,8 +3591,8 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
     font-weight: 600;
     color: #38bdf8;
     border: 1px solid rgba(56, 189, 248, 0.3);
-  }
-  .discover-badge-dur {
+  }}
+  .discover-badge-dur {{
     position: absolute;
     bottom: 8px; right: 8px;
     background: rgba(0, 0, 0, 0.88);
@@ -3601,15 +3601,15 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
     font-size: 0.72rem;
     font-weight: 500;
     color: #e2e8f0;
-  }
-  .discover-content {
+  }}
+  .discover-content {{
     padding: 12px;
     display: flex;
     flex-direction: column;
     flex-grow: 1;
     justify-content: space-between;
-  }
-  .discover-title {
+  }}
+  .discover-title {{
     font-size: 0.95rem;
     font-weight: 600;
     color: #f1f5f9;
@@ -3619,13 +3619,13 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
-  }
-  .discover-meta {
+  }}
+  .discover-meta {{
     font-size: 0.78rem;
     color: #94a3b8;
     margin-bottom: 6px;
-  }
-  .discover-desc {
+  }}
+  .discover-desc {{
     font-size: 0.82rem;
     color: #cbd5e1;
     line-height: 1.4;
@@ -3634,14 +3634,14 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
     -webkit-box-orient: vertical;
     overflow: hidden;
     margin-bottom: 12px;
-  }
-  .discover-actions {
+  }}
+  .discover-actions {{
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 6px;
     margin-top: auto;
-  }
-  .discover-btn-strm {
+  }}
+  .discover-btn-strm {{
     background: #0284c7;
     color: #fff;
     border: none;
@@ -3652,9 +3652,9 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
     cursor: pointer;
     text-align: center;
     transition: background 0.15s;
-  }
-  .discover-btn-strm:hover { background: #0369a1; }
-  .discover-btn-dl {
+  }}
+  .discover-btn-strm:hover {{ background: #0369a1; }}
+  .discover-btn-dl {{
     background: #2563eb;
     color: #fff;
     border: none;
@@ -3665,8 +3665,8 @@ def index(request: Request = None, tab: str = "catalog", q: str = "", channel: s
     cursor: pointer;
     text-align: center;
     transition: background 0.15s;
-  }
-  .discover-btn-dl:hover { background: #1d4ed8; }
+  }}
+  .discover-btn-dl:hover {{ background: #1d4ed8; }}
 
   .preset-row {{ display: flex; align-items: center; justify-content: space-between; padding: 8px 10px; border-bottom: 1px solid #1f232b; gap: 12px; }}
   .preset-row:last-child {{ border-bottom: none; }}
