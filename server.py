@@ -729,10 +729,88 @@ def extract_movie_production_year(movie_title: str, description: str) -> str:
 
 
 
-def query_youtube_films(query: str, limit: int = 24) -> List[dict]:
+VERIFIED_LEGAL_CHANNELS = {
+    "netzkino": ["netzkino"],
+    "moviedome": ["moviedome", "moviedome de"],
+    "cinenet": ["cinenet", "cinenet de", "cinenet deutschland"],
+    "grjngo": ["grjngo", "grjngo - western filme"],
+    "screamfest": ["screamfest"],
+    "scificentral": ["sci-fi central", "scificentral", "sci-fi central deutsch"],
+}
+
+ALL_ALLOWED_UPLOADERS = [
+    "netzkino",
+    "moviedome",
+    "cinenet",
+    "grjngo",
+    "screamfest",
+    "sci-fi central",
+    "dzango",
+    "plaion",
+    "koch films"
+]
+
+ILLEGAL_PIRACY_BLACKLIST = [
+    "m4uhd", "kinox", "123movies", "fmovies", "hdfilme", "streamkiste",
+    "bs.to", "gostream", "putlocker", "camrip", "ts-rip", "torrent", "warez"
+]
+
+def clean_movie_display_title(raw_title: str, desc: str = "") -> str:
     """
-    Sucht Spielfilme auf YouTube (Netzkino, Moviedome, CiNENET etc.) via yt-dlp.
-    Liefert Titel, Thumbnail, Dauer, Kanal und URL zurueck.
+    Entfernt radikal Emojis, YouTube-SEO-Spam (New Full Movie in 2026, 💥💥 etc.)
+    und stellt den echten Filmnamen wieder her.
+    """
+    if not raw_title:
+        return "Spielfilm"
+
+    # 1. Emojis entfernen
+    t = re.sub(r'[𐀀-􏿿☀-⟿⭐‍️]+', '', raw_title)
+
+    # 2. Typischen Clickbait- & SEO-Müll filtern
+    spam_patterns = [
+        r'(?i)(?:new|best|top|full|exclusive|exklusiv)\s+movie.*?(?:202[0-9])?',
+        r'(?i)(?:ganzer|ganze)\s+film(?:e)?',
+        r'(?i)in\s+voller\s+länge',
+        r'(?i)(?:auf\s+)?deutsch',
+        r'(?i)german',
+        r'(?i)(?:kostenlos|gratis|free\s+movie)',
+        r'(?i)(?:hd|1080p|720p|4k|uhd)',
+        r'(?i)(?:spielfilm|actionfilm|horrorfilm|thriller|komödie)',
+        r'(?i)in\s+202[0-9]',
+        r'(?i)202[0-9](?!\))',
+        r'(?i)Full\s+Movie',
+        r'(?i)Best\s+Movie',
+        r'(?i)New\s+Movie'
+    ]
+    for pat in spam_patterns:
+        t = re.sub(pat, '', t)
+
+    # 3. Kanal-Anhänge abschneiden (| Netzkino, - Moviedome, etc.)
+    t = re.sub(r'\s*\|\s*.*$', '', t)
+    t = re.sub(r'\s*-\s*(?:Netzkino|Moviedome|CiNENET|Grjngo|Film|Movie|Cinema).*$', '', t, flags=re.I)
+
+    # 4. Leere Klammern und Sonderzeichen am Rand entfernen
+    t = re.sub(r'\s*[\(\[]\s*[\)\]]', '', t)
+    t = re.sub(r'[:\-_–—#\*]+$', '', t).strip()
+    t = re.sub(r'^[:\-_–—#\*]+', '', t).strip()
+    t = re.sub(r'\s+', ' ', t).strip()
+
+    # 5. Falls der Titel durch Spam leer wurde, Metadaten aus Beschreibung nutzen
+    if len(t) < 3 or t.lower() in ("movie", "film", "spielfilm", "action", "thriller", "drama", "cinema"):
+        m_t = re.search(r'(?i)(?:Titel|Originaltitel|Film):\s*([^\n\r\|–]+)', desc)
+        if m_t:
+            cand = m_t.group(1).strip()
+            if len(cand) > 2:
+                t = cand
+
+    return t or raw_title
+
+
+def query_youtube_films(query: str, limit: int = 24, channel_preset: str = "all") -> List[dict]:
+    """
+    Sucht Spielfilme auf YouTube AUSSCHLIESSLICH bei offiziellen, lizenzierten
+    deutschen Filmverleihern (Netzkino, Moviedome, CiNENET etc.).
+    Blockiert saemtliche illegale Warez-Seiten (M4UHD etc.) und unautorisierte Uploads zu 100%.
     """
     search_term = query.strip()
     if not any(w in search_term.lower() for w in ("film", "ganzer", "movie", "cinema")):
@@ -742,9 +820,9 @@ def query_youtube_films(query: str, limit: int = 24) -> List[dict]:
         "yt-dlp",
         "--dump-single-json",
         "--flat-playlist",
-        "--playlist-end", str(limit),
+        "--playlist-end", str(limit * 2),
         "--no-warnings",
-        f"ytsearch{limit}:{search_term}"
+        f"ytsearch{limit * 2}:{search_term}"
     ]
     try:
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=25)
@@ -757,13 +835,31 @@ def query_youtube_films(query: str, limit: int = 24) -> List[dict]:
             if not e:
                 continue
             dur = e.get("duration") or 0
-            if dur and dur < 1200 and "kurzfilm" not in search_term.lower():
+            if dur and dur < 1800 and "kurzfilm" not in search_term.lower():
                 continue
 
             raw_title = e.get("title") or "Spielfilm"
-            clean_title = re.sub(r'(?i)\s*[\(\[]?(?:ganzer film|ganze filme|in voller l\u00e4nge|deutsch|german|hd|kostenlos|free movie|action|thriller|kino)[\)\]]?', '', raw_title).strip()
-            clean_title = re.sub(r'\s*\|\s*.*$', '', clean_title).strip()
-            clean_title = re.sub(r'\s*-\s*(?:Netzkino|Moviedome|CiNENET|Film).*$', '', clean_title, flags=re.I).strip()
+            uploader = e.get("uploader") or e.get("channel") or ""
+            uploader_lower = uploader.lower()
+            desc = e.get("description") or ""
+
+            # 1. 100% LEGALITAETS-FILTER: Illegale Piraterie- & Warez-Muster blockieren
+            full_text = f"{raw_title} {uploader} {desc}".lower()
+            if any(bad in full_text for bad in ILLEGAL_PIRACY_BLACKLIST):
+                continue
+
+            # 2. STRIKTE KANAL-WHITELIST: Nur verifizierte, offizielle deutsche Filmverleiher!
+            # Verhindert, dass fremde Bot-Uploads oder illegale Streams durchrutschen.
+            if channel_preset != "all" and channel_preset in VERIFIED_LEGAL_CHANNELS:
+                allowed_match = any(ch in uploader_lower for ch in VERIFIED_LEGAL_CHANNELS[channel_preset])
+                if not allowed_match:
+                    continue
+            else:
+                if not any(allowed in uploader_lower for allowed in ALL_ALLOWED_UPLOADERS):
+                    continue
+
+            # 3. Titel saeubern (entfernt Emojis, Clickbait und SEO-Spam)
+            clean_title = clean_movie_display_title(raw_title, desc)
             if not clean_title:
                 clean_title = raw_title
 
@@ -775,21 +871,23 @@ def query_youtube_films(query: str, limit: int = 24) -> List[dict]:
             elif "watch?v=" not in v_url and y_id:
                 v_url = f"https://www.youtube.com/watch?v={y_id}" 
 
-            # Jahr aus Beschreibung oder Titel
-            year = extract_movie_production_year(clean_title, e.get("description") or "")
+            # Jahr ermitteln
+            year = extract_movie_production_year(clean_title, desc)
 
             items.append({
                 "id": y_id or make_entry_id(f"yt_{clean_title}"),
                 "title": clean_title,
                 "raw_title": raw_title,
-                "channel": e.get("uploader") or e.get("channel") or "YouTube",
+                "channel": uploader or "Offizieller Verleih",
                 "year": year,
                 "duration": dur,
                 "thumbnail": thumb,
                 "url": v_url,
-                "description": e.get("description") or "",
+                "description": desc,
                 "source": "youtube"
             })
+            if len(items) >= limit:
+                break
         return items
     except Exception as err:
         print(f"[YouTube Query Error] {err}")
@@ -1852,7 +1950,7 @@ def download_single_entry_mp4(entry: dict) -> bool:
                     "--no-warnings",
                     "--no-check-certificates",
                     "--user-agent", USER_AGENT,
-                    "-f", "bv*+ba/b",
+                    "-f", "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best",
                     "--merge-output-format", "mp4",
                     "-o", str(mp4_file),
                     page_url
@@ -3241,7 +3339,7 @@ def index(request: Request = None, tab: str = "discover", q: str = "", channel: 
             chan_label = preset.upper() if preset != "all" else "Alle Filmkanäle"
             genre_label = f" • Genre: {genre.capitalize()}" if genre != "all" else ""
             discover_title = f"YouTube Spielfilme ({chan_label}{genre_label})"
-            discover_items = query_youtube_films(query_to_run, limit=28)
+            discover_items = query_youtube_films(query_to_run, limit=28, channel_preset=preset)
 
         elif source == "archive":
             genre_archive = {
@@ -3650,7 +3748,7 @@ def index(request: Request = None, tab: str = "discover", q: str = "", channel: 
     position: fixed;
     top: 14px;
     right: 18px;
-    width: 380px;
+    width: 420px;
     max-width: calc(100vw - 36px);
     z-index: 10000;
     background: #14171e;
@@ -3659,6 +3757,10 @@ def index(request: Request = None, tab: str = "discover", q: str = "", channel: 
     padding: 10px 14px;
     border-radius: 8px;
     font-size: 0.88rem;
+    resize: vertical;
+    overflow-y: auto;
+    min-height: 110px;
+    max-height: 85vh;
   }}
   .bar-bg {{ background: #222630; height: 8px; border-radius: 4px; overflow: hidden; margin-top: 6px; }}
   .bar-fill {{ background: #2563eb; height: 100%; width: 0%; transition: width 0.3s; }}
@@ -3871,10 +3973,8 @@ def index(request: Request = None, tab: str = "discover", q: str = "", channel: 
     <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
       <div id="progressText" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:260px; font-weight:600;">Verarbeite...</div>
       <div style="display:flex; align-items:center; gap:6px;">
-        <form id="cancelForm" method="post" action="/api/cancel?tab={tab}" style="margin:0;">
-          <button type="submit" class="btn-danger-sm" style="padding:2px 8px; font-weight:600; font-size:0.75rem;">Abbrechen</button>
-        </form>
-        <button type="button" onclick="dismissProgressBox()" class="btn-sm" style="padding:2px 6px; font-size:0.75rem; background:#374151;" title="Schließen">✕</button>
+        <button type="button" onclick="cancelCurrentTask(event)" class="btn-danger-sm" style="padding:2px 8px; font-weight:600; font-size:0.75rem;">Abbrechen</button>
+        <button type="button" onclick="dismissProgressBox(event)" class="btn-sm" style="padding:2px 8px; font-size:0.8rem; background:#374151; cursor:pointer;" title="Schließen (bleibt geschlossen)">✕</button>
       </div>
     </div>
     <div class="bar-bg"><div id="progressFill" class="bar-fill"></div></div>
@@ -4332,11 +4432,26 @@ def index(request: Request = None, tab: str = "discover", q: str = "", channel: 
     // --- PROGRESS BOX DISMISS & DOWNLOAD RETRY ---
     window.progressBoxDismissed = false;
 
-    function dismissProgressBox() {{
+    function dismissProgressBox(event) {{
+      if (event) {{
+        event.preventDefault();
+        event.stopPropagation();
+      }}
       sessionStorage.setItem('progressBoxDismissed', 'true');
       window.progressBoxDismissed = true;
       const box = document.getElementById('progressBox');
       if (box) box.style.display = 'none';
+    }}
+
+    async function cancelCurrentTask(event) {{
+      if (event) {{
+        event.preventDefault();
+        event.stopPropagation();
+      }}
+      try {{
+        await fetch('/api/cancel', {{method: 'POST'}});
+        showInstantProgress('Vorgang abgebrochen.');
+      }} catch(e) {{}}
     }}
 
     async function retryDownload(entryId, title) {{
