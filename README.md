@@ -2,15 +2,15 @@
 
 A self-hosted companion service that connects European public broadcasting archives (ARD, ZDF, Arte, 3sat, KiKa, ORF, SRF), licensed free movie channels, and public-domain film archives directly into Jellyfin and Emby.
 
-Content is added either as lightweight **0-MB `.strm` pointer files** (direct playback from official CDNs without disk space consumption) or as **offline `.mp4` downloads** with clean Kodi/Jellyfin `.nfo` metadata and posters.
+Content is added by default as lightweight **0-MB `.strm` pointer files** (direct playback from official CDNs without disk space consumption) or optionally as local **`.mp4` files** with clean Kodi/Jellyfin `.nfo` metadata and posters.
 
 ---
 
 ## Key Features
 
 - **Zero-Storage Streaming (`.strm`):** Stream public broadcasting shows and movies directly from official broadcaster CDNs in native 720p/1080p without consuming disk storage.
-- **Offline MP4 Archiving:** Background queue with real-time progress, download speed, and ETA for permanent local storage.
-- **Strictly Legal Sources:** Built-in whitelist restricted exclusively to official public broadcasters (DACH), verified licensed distributors (Netzkino, Moviedome, CiNENET, Grjngo), and public-domain cultural archives (Archive.org). Zero warez, zero illegal re-uploads, zero DRM circumvention.
+- **Optional Local Archiving (`.mp4`):** Optional background queue with real-time progress, download speed, and ETA for personal local storage where permitted.
+- **Public & Licensed Sources Only:** Built-in presets and whitelists focused on official public broadcasters, verified licensed distributors (e.g., Netzkino, Moviedome, CiNENET, Grjngo), and public-domain cultural archives (Archive.org). No DRM circumvention.
 - **Discover & Genre Matrix:** Browse movies and series by source, channel, and genre (`Action`, `Sci-Fi`, `Crime`, `Horror`, `Western`, `Comedy`, `Drama`, `Documentaries`).
 - **Clean Metadata & NFO Engine:** Removes YouTube SEO spam and clickbait from filenames, formats release years, and writes standard Kodi/Jellyfin-compliant `.nfo` files and posters.
 - **Automated Series Management:** Automatic season parsing (`Season 01`, `Season 02`) and chronological yearly archiving (`Season YYYY / S{YYYY}E{MMDD}`) for daily broadcasts and news.
@@ -79,10 +79,12 @@ Once running, access the web interface at `http://<YOUR_SERVER_IP>:8082`.
 
 ---
 
-## Legal & Compliance
+## Legal & Disclaimer
 
-Mediathek-STRM interacts exclusively with unencrypted, publicly accessible media streams:
-- Public broadcasting content is indexed via the open MediathekViewWeb API.
-- Licensed film distributors provide advertising-supported video on demand (AVOD) directly on YouTube.
-- Public domain films are retrieved from the Internet Archive.
-- **No DRM mechanisms (such as Widevine) are bypassed.** All downloads fall within personal private copying exceptions where permitted by regional law.
+Mediathek-STRM is a self-hosted, non-commercial tool intended strictly for **private, personal use** within your own household.
+
+- **Unencrypted, Publicly Accessible Sources Only:** The application only indexes and accesses unencrypted, publicly reachable media streams (such as public broadcasters via MediathekViewWeb, licensed free/AVOD channels, and public-domain archives).
+- **No DRM or Geo-Block Circumvention:** Mediathek-STRM does **not** bypass Digital Rights Management (DRM such as Widevine), encryption, paywalls, or regional geo-restrictions. Because it runs self-hosted on your own hardware, you only access streams that are already available in your region.
+- **`.strm` Streaming & Optional Private Copies:** Lightweight `.strm` files (zero local storage, no redistribution) are the default. If you choose to use the optional `.mp4` download feature, you are responsible for ensuring compliance with your local copyright laws (e.g., private copy exceptions where applicable) as well as the respective broadcaster's or platform's Terms of Service. Never redistribute or publicly host downloaded files.
+- **Custom URLs (`yt-dlp`):** The custom URL input acts as a neutral tool without DRM circumvention. Users bear full responsibility for any third-party URLs they provide and for respecting applicable laws and platform terms.
+- **No Legal Advice:** This notice is provided for informational purposes only and does not constitute legal advice. The software is provided as-is under the MIT License.
